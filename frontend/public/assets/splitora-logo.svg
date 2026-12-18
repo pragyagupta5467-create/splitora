@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="splitoraBg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B" />
+      <stop offset="100%" stop-color="#0F172A" />
+    </linearGradient>
+    <linearGradient id="splitoraLavender" x1="16" y1="14" x2="48" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C4B5FD" />
+      <stop offset="100%" stop-color="#8B5CF6" />
+    </linearGradient>
+    <linearGradient id="splitoraMint" x1="18" y1="32" x2="48" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A78BFA" />
+      <stop offset="100%" stop-color="#6D28D9" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded fintech container -->
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#splitoraBg)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="#8B5CF6" stroke-opacity="0.35" stroke-width="1.5" />
+
+  <!-- Upper half of S (split-bill top share) -->
+  <path
+    d="M44 19.5C44 15.9 39.8 14 33.2 14C25.9 14 21 17.3 21 22.3C21 27.1 25.1 29.3 31.8 30.6L37.5 31.7"
+    stroke="url(#splitoraLavender)"
+    stroke-width="6.2"
+    stroke-linecap="round"
+  />
+
+  <!-- Lower half of S (split-bill bottom share) -->
+  <path
+    d="M26.5 32.3L32.4 33.4C39.1 34.7 43 36.9 43 41.7C43 46.7 38.1 50 30.8 50C24.2 50 20 48.1 20 44.5"
+    stroke="url(#splitoraMint)"
+    stroke-width="6.2"
+    stroke-linecap="round"
+  />
+
+  <!-- Diagonal split-payment divider & balance nodes -->
+  <line x1="16" y1="39" x2="48" y2="25" stroke="#0F172A" stroke-width="3.4" stroke-linecap="round" />
+  <line x1="16" y1="39" x2="48" y2="25" stroke="#DDD6FE" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="2.5 3" />
+  <circle cx="44" cy="19.5" r="2.6" fill="#EDE9FE" />
+  <circle cx="20" cy="44.5" r="2.6" fill="#C4B5FD" />
+</svg>
+

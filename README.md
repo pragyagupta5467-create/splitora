@@ -1,26 +1,33 @@
-# Split Bills (Splitora)
+# Splitora — Split Bills
 
-Full-stack group expense management and settlement application built with React, Node.js, Express, and MongoDB. Groups track shared expenses in integer paise, split costs using four calculation modes, compute live balances, simplify debts, automate recurring bills, and view spending insights derived from persisted records.
+A full-stack group expense management and settlement application built for tracking shared bills, calculating exact balances, simplifying debts, automating recurring expenses, and generating real spending insights.
+
+## Overview
+
+When multiple people pay for shared expenses across trips or households, manual tracking quickly leads to rounding errors and confusing settlement chains. **Splitora** solves this with a shared MongoDB-backed ledger where every expense, split share, recurring schedule, and settlement updates balances in real time.
+
+All monetary values are stored and computed strictly as **integer paise** (`₹1.00 = 100` paise) so splits never lose or create money from floating-point rounding.
 
 ## Core Features
 
-- **Authentication & Persistent Sessions:** User registration, credential login, bcrypt password hashing (`10` rounds), JWT access tokens (`15m`), `HttpOnly` refresh cookies (`7d`) rotated via SHA-256 hash records in MongoDB (`/auth/refresh`), and editable display names (`PATCH /users/me/profile`).
-- **Groups, Members & Invitations:** Create groups (`>= 2` unique members), edit group names/icons (`PATCH /groups/:id` for creators), add or remove settled members, and generate single-use SHA-256 hashed invite links (`72h` expiry, `Pending`/`Accepted`/`Expired`/`Revoked`) with clipboard copy and WhatsApp `wa.me` sharing.
-- **Expense Tracking & Four Split Modes:** Record expenses (`₹1.00`–`₹1,00,000.00`) with title, category, payer, participants (`>= 2`), and custom `expenseDate`. Supports **Equal**, **Exact**, **Percentage**, and **Shares** splits with live previews, edit/delete (blocked if linked payments are `PAID`), and CSV export.
-- **Balances, Settlements & UPI Requests:** Dynamic net balances (`Total Paid - Total Share + Settlements`), simplified Who Pays Whom transfers, manual settlement recording, UPI VPA linking (without collecting PINs or OTPs), per-debtor `PaymentRequest` tracking, and QR/UPI intent links (server-side verification activates when Razorpay keys are set; otherwise requests stay `PENDING`).
-- **Recurring Expenses:** Daily, weekly, and monthly schedules (`ACTIVE`/`PAUSED`/`STOPPED`) processed on boot and every 60 seconds by a backend scheduler with atomic duplicate prevention.
-- **Smart Spending Insights:** Custom SVG charts for monthly spend, category allocation, cumulative trends, group comparisons, month-over-month category deltas, and per-member contribution breakdowns.
-
-*Screenshots:* No screenshot images are stored yet (`frontend/public/assets/splitora-logo.svg` is the vector brand asset); capture UI views into `docs/screenshots/` after starting the app locally.
+- **Authentication & User Profiles:** Email/password registration and login using `bcryptjs` password hashing, short-lived JWT access tokens (`15m`), `HttpOnly` refresh cookies (`7d`) rotated via SHA-256 records (`/auth/refresh`), editable display names (`PATCH /users/me/profile`), and persisted Light/Dark themes.
+- **Groups & Invitations:** Create groups with at least two unique registered members, edit group name and icon (`PATCH /groups/:id` for creators), add or remove settled members, and share single-use SHA-256 hashed invite links (`72h` expiry, `Pending` / `Accepted` / `Expired` / `Revoked`) via clipboard copy or WhatsApp.
+- **Expenses & Four Split Modes:** Add, edit, and delete expenses (`₹1.00`–`₹1,00,000.00`) with category, custom `expenseDate`, payer, participants (`>= 2`), CSV export, and live previews across **Equal**, **Exact Amounts**, **Percentage**, and **Shares** split modes.
+- **Balances, Settlements & UPI Requests:** Dynamic net balances (`Paid - Share + Settlements`), simplified **Who Pays Whom** transfers, manual settlement recording, UPI VPA linking (no PIN/OTP collected), per-debtor `PaymentRequest` tracking, and QR/UPI intent links (automatic payment verification runs when Razorpay credentials are configured; otherwise requests remain `PENDING`).
+- **Recurring Expenses:** Schedule `daily`, `weekly`, or `monthly` bills processed on startup and every 60 seconds by a backend scheduler with atomic duplicate prevention, pause/resume, edit, stop, and delete controls.
+- **Smart Spending Insights:** Custom SVG charts for monthly spending, category breakdown, cumulative spend trends, group comparisons, month-over-month category deltas, and per-member contribution breakdowns.
 
 ## Tech Stack
 
-- **Frontend:** React 18, Vite 7, JavaScript (ES Modules), React Router DOM v6, Axios, Tailwind CSS 3, PostCSS, `qrcode`, custom SVG charts (`Charts.jsx`)
-- **Backend:** Node.js, Express 4, CommonJS REST API, `cors`, `dotenv`, `jsonwebtoken`, `bcryptjs`
-- **Database:** MongoDB with Mongoose 8 ODM
-- **Testing & Deployment Target:** `node --test`, Supertest, `mongodb-memory-server` · Vercel (SPA) + Render (API & scheduler) + MongoDB Atlas
+| Layer | Technologies |
+| :--- | :--- |
+| Frontend | React 18, Vite 7, JavaScript (ES Modules), React Router DOM v6, Axios, Tailwind CSS 3, `qrcode`, custom SVG charts |
+| Backend | Node.js, Express 4, CommonJS REST API, `cors`, `dotenv`, `jsonwebtoken`, `bcryptjs` |
+| Database | MongoDB, Mongoose 8 |
+| Testing | Node.js built-in test runner (`node --test`), Supertest, `mongodb-memory-server` |
+| Deployment | Vercel (Frontend SPA), Render (Backend API & scheduler), MongoDB Atlas |
 
-## System Architecture
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -32,33 +39,25 @@ flowchart LR
     Services --> MongoDB[("MongoDB")]
 ```
 
-1. **Auth & Interceptor Flow:** Access tokens live strictly in JavaScript memory (`api.js`), while `HttpOnly` refresh cookies maintain sessions across refreshes. On `401`, Axios runs a single-flight `POST /auth/refresh` and retries the request; unexpected `text/html` fallback responses are rejected with a clear diagnostic error.
-2. **Backend Request Pipeline:** `app.js` mounts routes at both `/` and `/api`, applies security headers and `$`-operator sanitization, verifies MongoDB readiness (`ensureDbConnection`), and delegates to domain services (`splitService`, `balanceService`, `groupService`, `recurringExpenseService`, `paymentService`, `analyticsService`).
-
-## Application Workflow
-
-1. User registers (`/register`) or accepts an invite link (`/invite/:token`) -> backend hashes password, stores user, issues access JWT + `HttpOnly` refresh cookies.
-2. User creates a group (`>= 2` members) or shares an invite link -> invited user authenticates and joins automatically.
-3. Member adds an expense (`Equal`, `Exact`, `Percentage`, or `Shares`) -> backend stores `Expense`, `ExpenseShare`, and debtor `PaymentRequest` documents.
-4. Balances (`Paid - Share + Settlements`) and simplified Who Pays Whom transfers recalculate dynamically from ledger records; settlements (`POST /groups/:id/settlements`) or verified Razorpay payments update balances and history.
-5. Recurring bills execute automatically via `processDueRecurringExpenses` and appear alongside live charts and MoM insights on `/analytics`.
+1. **Client Transport (`frontend/src/services/api.js`):** Keeps access JWTs in memory, sends `withCredentials: true`, executes single-flight `POST /auth/refresh` retries on `401`, and rejects unexpected HTML fallback responses.
+2. **Server Pipeline (`backend/app.js`):** Mounts routes at both `/` and `/api`, applies HTTP security headers and recursive `$`-operator sanitization, verifies MongoDB readiness (`ensureDbConnection`), and runs the 60-second recurring scheduler from `backend/server.js`.
 
 ## Expense Splitting & Balance Logic
 
-All rupee strings are parsed into integer **paise** (`₹1.00 = 100` paise) to prevent floating-point rounding errors:
+Rupee inputs convert cleanly from strings to integer paise before splitting (`backend/services/splitService.js`):
 
 ```js
-// Equal split remainder distribution (splitService.js): ₹100.00 (10000 paise) / 3 -> [3334, 3333, 3333]
+// Equal remainder distribution: ₹100.00 (10000 paise) / 3 -> [3334, 3333, 3333]
 const remainder = amountPaise % memberCount;
 const baseShare = (amountPaise - remainder) / memberCount;
 ```
 
-- **₹900 Example:** A pays `90000` paise shared equally among A, B, C -> each owes `30000` paise (`₹300.00`). Balances (`Paid - Share`): **A = `+₹600.00`**, **B = `-₹300.00`**, **C = `-₹300.00`**. Who Pays Whom: `B -> A (₹300.00)`, `C -> A (₹300.00)` (zero-sum invariant `= 0`).
-- **Exact / Percentage / Shares:** Exact splits enforce integer sums matching `amountPaise`. Percentages (`10000` basis points) and shares compute proportional floors with `BigInt` and assign remainder paise via largest-remainder sorting (tie-broken by participant order).
-- **Debt Simplification & Dynamic Derivation:** `calculateWhoPaysWhom` (`balanceService.js`) sorts creditors and debtors descending and greedily pairs largest balances (`Math.min(creditor, debtor)`). Balances are computed on read from `Expense` and `Settlement` records rather than cached on `Group` so edits/deletes cannot cause drift.
-- **Recurring Deduplication (`recurringExpenseService.js`):** Each 60s tick atomically claims a due rule with `findOneAndUpdate({ _id, status: 'ACTIVE', nextRunAt: slot })` before inserting an `Expense` guarded by a unique partial index `{ recurringExpense: 1, scheduledFor: 1 }`.
+- **₹900 Example:** **A** pays `90000` paise shared equally among **A**, **B**, and **C** → each owes `30000` paise (`₹300.00`). Balances (`Paid - Share`): **A** `+₹600.00`, **B** `-₹300.00`, **C** `-₹300.00`. Transfers: **B → A (`₹300.00`)** and **C → A (`₹300.00`)**.
+- **Exact / Percentage / Shares:** Exact sums validate strictly against `amountPaise`. Percentages (`10000` basis points) and shares use `BigInt` proportional floors with largest-remainder paise distribution.
+- **Debt Simplification & Dynamic Derivation:** `calculateWhoPaysWhom` (`backend/services/balanceService.js`) sorts creditors and debtors descending and greedily matches largest balances (`Math.min(creditor, debtor)`). Balances derive dynamically from `Expense` and `Settlement` records so edits/deletes stay consistent.
+- **Recurring Deduplication:** The scheduler claims due slots atomically via `findOneAndUpdate({ _id, status: 'ACTIVE', nextRunAt: slot })`, backed by a unique partial index `{ recurringExpense: 1, scheduledFor: 1 }` on `Expense`.
 
-## Database Schema & Relationships
+## Database Design
 
 ```mermaid
 erDiagram
@@ -76,94 +75,125 @@ erDiagram
     RECURRING_EXPENSE ||--o{ EXPENSE : "generates"
 ```
 
-| Model | Key Fields | Indexes & Constraints |
+| Model | Purpose | Key Constraints & Indexes |
 | :--- | :--- | :--- |
-| `User` | `name`, `email`, `password` (`select: false`), `preferences`, `upiDetails` | Unique lowercase `email` |
-| `Group` | `name`, `icon`, `createdBy`, `members` | `>= 2` unique `members`; `{ members: 1 }` |
-| `Expense` | `group`, `description`, `category`, `amount` (paise), `paidBy`, `expenseDate`, `splitType`, `splits`, `recurringExpense`, `scheduledFor` | `{ group: 1, expenseDate: -1, createdAt: -1 }`; partial unique `{ recurringExpense: 1, scheduledFor: 1 }` |
-| `ExpenseShare` | `group`, `expense`, `user`, `paidBy`, `amount`, `status` | Unique `{ expense: 1, user: 1 }` |
-| `Settlement` | `group`, `fromUser`, `toUser`, `amount`, `note`, `paymentRequest`, `transactionRef`, `verificationMethod` | `{ group: 1, createdAt: -1 }` |
-| `RecurringExpense` | `group`, `description`, `amount`, `paidBy`, `splitType`, `participantIds`, `frequency`, `nextRunAt`, `status`, `generatedCount` | `{ status: 1, nextRunAt: 1 }` |
-| `GroupInvitation` | `tokenHash`, `group`, `intendedGroupName`, `invitedBy`, `invitedEmail`, `status`, `expiresAt`, `acceptedBy` | Unique SHA-256 `tokenHash` |
-| `PaymentRequest` / `PaymentTransaction` | `fromUser`, `toUser`, `amount`, `transactionRef`, `upiUri`, `status`, `providerOrderId`, `verifiedByWebhook` | Unique `transactionRef` |
-| `RefreshToken` | `user`, `tokenHash`, `persistent`, `revoked`, `expiresAt` | Unique SHA-256 `tokenHash` |
+| `User` | Account credentials, UI preferences, UPI VPA details | Unique lowercase `email`; `password` (`select: false`) |
+| `Group` | Group metadata (`name`, `icon`), creator, member list | Minimum `2` unique `members`; `{ members: 1 }` |
+| `Expense` | Expense total (`paise`), payer, date, `splitType`, `splits` | `{ group: 1, expenseDate: -1, createdAt: -1 }`; partial unique `{ recurringExpense: 1, scheduledFor: 1 }` |
+| `ExpenseShare` | Per-member owed share (`OWED` or `SETTLED`) | Unique `{ expense: 1, user: 1 }` |
+| `Settlement` | Recorded member-to-member settlement transfers | `{ group: 1, createdAt: -1 }` |
+| `RecurringExpense` | Daily/weekly/monthly schedule rules and next run date | `{ status: 1, nextRunAt: 1 }` |
+| `GroupInvitation` | Shareable invite metadata and status lifecycle | Unique SHA-256 `tokenHash` |
+| `PaymentRequest` | Auto-generated debtor payment request and UPI intent URI | Unique `transactionRef` |
+| `PaymentTransaction` | Payment attempt & provider/webhook verification audit log | Indexed on `paymentRequest`, `transactionRef`, `providerPaymentId` |
+| `RefreshToken` | Rotated refresh session tracking | Unique SHA-256 `tokenHash` |
 
-## API Endpoints
+## API Documentation
 
-Routes accept `Authorization: Bearer <token>` or `HttpOnly` cookies; money values are integer paise.
+Routes are mounted at `/` and `/api`, accept `Authorization: Bearer <token>` or `HttpOnly` cookies, and handle currency in integer paise.
 
-| Group | Endpoints | Notes / Auth |
-| :--- | :--- | :--- |
-| Health | `GET /health`, `GET /api/health` | Public; returns `{ status, dbConnected }` |
-| Auth | `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me` | Public + rate-limited (`30/min`); `/me` requires JWT |
-| Users | `GET /users`, `PATCH /users/me/profile`, `PATCH /users/me/preferences`, `GET/PUT/DELETE /users/me/payment-settings` | JWT required |
-| Groups & Members | `POST/GET /groups`, `GET/PATCH /groups/:id`, `POST /groups/:id/members`, `DELETE /groups/:id/members/:memberId` | Member (`403` otherwise); `PATCH` group & `DELETE` member require creator |
-| Expenses & Export | `POST /groups/:id/expenses`, `PUT/DELETE /groups/:id/expenses/:expenseId`, `GET /groups/:id/expenses/export` | Member; edit/delete blocked if linked payments are `PAID` |
-| Settlements | `POST /groups/:id/settlements` | Member; persists transfer & settles optional linked `PaymentRequest` |
-| Invitations | `POST/GET /invitations`, `GET /invitations/:token`, `POST /invitations/:token/accept`, `POST /invitations/:id/revoke` | Preview is public; group create/revoke requires creator |
-| Recurring | `GET/POST /recurring-expenses`, `PUT/DELETE /recurring-expenses/:id`, `POST /recurring-expenses/:id/stop` | Member (`403` for non-members) |
-| Payments | `GET /payments`, `POST /payments/requests/from-settlement`, `POST /payments/requests/:id/initiate\|cancel`, `POST /payments/verify`, `POST /payments/webhooks/razorpay` | JWT (`initiate` restricted to debtor); webhook uses raw body + HMAC |
-| Insights | `GET /dashboard`, `GET /analytics`, `GET /settlements`, `GET /activity` | JWT; MoM comparison, top category/group, contribution breakdown |
+| Module | Method | Route | Purpose | Auth |
+| :--- | :--- | :--- | :--- | :--- |
+| Health | `GET` | `/health` | Service & DB readiness (`{ status, dbConnected }`) | Public |
+| Auth | `POST` | `/auth/register` | Register user & issue JWT + refresh cookies | Public (Rate-limited) |
+| Auth | `POST` | `/auth/login` | Authenticate user & issue tokens/cookies | Public (Rate-limited) |
+| Auth | `POST` | `/auth/refresh` | Rotate refresh cookie for new access JWT | Refresh Cookie (Rate-limited) |
+| Auth | `POST` | `/auth/logout` | Revoke refresh token & clear session cookies | Cookie / Public |
+| Auth | `GET` | `/auth/me` | Return authenticated user profile | JWT |
+| Users | `GET` | `/users` | List registered users for member selection | JWT |
+| Users | `PATCH` | `/users/me/profile` | Update authenticated user's display name | JWT |
+| Users | `PATCH` | `/users/me/preferences` | Persist Light/Dark theme & display preferences | JWT |
+| Users UPI | `GET`, `PUT`, `DELETE` | `/users/me/payment-settings` | View, link/validate, or remove UPI VPA | JWT |
+| Groups | `POST`, `GET` | `/groups` | Create a group (`>= 2` members) or list user groups | JWT |
+| Groups | `GET`, `PATCH` | `/groups/:id` | Fetch group ledger (`Member`) or edit name/icon (`Creator`) | Member / Creator |
+| Members | `POST` | `/groups/:id/members` | Add a registered user directly to group | Member |
+| Members | `DELETE` | `/groups/:id/members/:memberId` | Remove a settled member (`>= 2` remaining) | Creator |
+| Expenses | `POST` | `/groups/:id/expenses` | Add expense (`Equal`, `Exact`, `Percentage`, `Shares`) | Member |
+| Expenses | `PUT`, `DELETE` | `/groups/:id/expenses/:expenseId` | Edit or delete unpaid expense & recalculate balances | Member |
+| Ledger | `GET` | `/groups/:id/expenses/export` | Export group expenses as CSV | Member |
+| Settlements | `POST` | `/groups/:id/settlements` | Record settlement & settle optional linked request | Member |
+| Invites | `POST`, `GET` | `/invitations` | Create shareable link or list sent/group invitations | JWT / Creator |
+| Invites | `GET` | `/invitations/:token` | Preview public invitation status & group info | Public |
+| Invites | `POST` | `/invitations/:token/accept` | Accept invitation & join/form group | JWT |
+| Invites | `POST` | `/invitations/:id/revoke` | Revoke a pending invitation | Creator |
+| Recurring | `GET`, `POST` | `/recurring-expenses` | List or create daily/weekly/monthly schedule | Member |
+| Recurring | `PUT`, `DELETE` | `/recurring-expenses/:id` | Edit/pause schedule or delete rule | Member |
+| Recurring | `POST` | `/recurring-expenses/:id/stop` | Stop an active recurring schedule | Member |
+| Payments | `GET` | `/payments` | Fetch payment KPIs, requests & transaction history | JWT |
+| Payments | `POST` | `/payments/requests/from-settlement` | Create/reuse payment request from settlement plan | Member |
+| Payments | `POST` | `/payments/requests/:id/initiate` | Initiate UPI intent / optional Razorpay order | Debtor |
+| Payments | `POST` | `/payments/requests/:id/cancel` | Cancel an active payment attempt | Member |
+| Payments | `POST` | `/payments/verify` | Verify Razorpay payment signature | Debtor |
+| Webhooks | `POST` | `/payments/webhooks/razorpay` | Handle signed Razorpay payment webhooks | HMAC Header |
+| Insights | `GET` | `/dashboard`, `/analytics`, `/settlements`, `/activity` | KPIs, MoM insights, cross-group settlements & timeline | JWT |
 
-## Folder Structure
+## Project Structure
 
 ```text
 Splitora/
-├── .gitignore                        # Ignores .env*, node_modules, dist, logs, .mongodb-data
+├── .gitignore                        # Excludes .env*, node_modules, dist, logs, and .mongodb-data
 ├── backend/
-│   ├── app.js, server.js             # Express routes (`/` + `/api`), CORS, startup guards, 60s scheduler
-│   ├── config/                       # db.js (pool + ensureDbConnection), env.js
-│   ├── controllers/, routes/         # Thin HTTP handlers and route definitions
+│   ├── app.js, server.js             # Express setup, CORS, security/DB middleware, 60s recurring scheduler
+│   ├── config/                       # db.js (Mongoose pool + ensureDbConnection), env.js
+│   ├── controllers/, routes/         # HTTP handlers and routes mounted at / and /api
 │   ├── middleware/                   # authMiddleware.js, errorMiddleware.js, securityMiddleware.js
-│   ├── models/, services/            # 9 Mongoose schemas + RefreshToken; domain & calculation services
-│   ├── seed/                         # `npm run seed` CLI (`aarav@splitora.app`, `priya@splitora.app`, `rohan@splitora.app` / `Password123`)
+│   ├── models/, services/            # 10 Mongoose schemas and domain/calculation services
+│   ├── seed/                         # npm run seed CLI (3 local test accounts)
 │   └── tests/                        # node --test + Supertest + mongodb-memory-server suites
 └── frontend/
-    ├── vercel.json                   # SPA rewrites excluding /assets/*
+    ├── vercel.json                   # SPA rewrites excluding /assets/* and favicon.ico
     ├── public/assets/                # splitora-logo.svg
     └── src/                          # App.jsx, context/, hooks/, pages/, components/, services/, utils/
 ```
 
-## Local Setup & Environment Variables
+## Installation and Setup
 
-Requires **Node.js v18+** and **MongoDB** (`mongodb://127.0.0.1:27017/splitora` locally or Atlas URI).
+Prerequisites: **Node.js v18+** and **MongoDB** (`127.0.0.1:27017` or MongoDB Atlas).
+
+1. **Clone and set up the backend:**
 
 ```bash
 git clone https://github.com/pragyagupta5467-create/splitora.git
-cd Splitora/backend && npm install && cp .env.example .env
-npm run seed   # Optional: creates 3 test users for local evaluation
-npm start      # Runs Express API + 60s recurring scheduler on :5000
-
-cd ../frontend && npm install && cp .env.example .env
-npm run dev    # Runs Vite SPA on :5173 (proxies /api -> 127.0.0.1:5000)
+cd Splitora/backend
+npm install
+cp .env.example .env   # PowerShell: Copy-Item .env.example .env
+npm run seed           # Optional: creates 3 local test accounts (Password123)
+npm start              # Starts API and 60s recurring scheduler on port 5000
 ```
+
+2. **Set up and start the frontend:**
+
+```bash
+cd ../frontend
+npm install
+cp .env.example .env   # PowerShell: Copy-Item .env.example .env
+npm run dev            # Starts Vite dev server on http://localhost:5173
+```
+
+## Environment Variables
 
 | Service | Variable | Purpose | Required | Placeholder / Default |
 | :--- | :--- | :--- | :--- | :--- |
-| Backend | `NODE_ENV`, `PORT` | Runtime mode and listening port | Prod / Opt | `development`, `5000` |
-| Backend | `MONGODB_URI` | MongoDB URI (non-localhost enforced in prod) | Yes (prod) | `mongodb://127.0.0.1:27017/splitora` |
-| Backend | `JWT_SECRET`, `JWT_REFRESH_SECRET` | Access & refresh JWT signing secrets | Yes | Strong random secrets |
-| Backend | `JWT_ACCESS_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN` | Token lifetimes | Optional | `15m`, `7d` |
-| Backend | `CLIENT_ORIGIN` | Allowed frontend origins for CORS & invite links | Yes (prod) | `http://localhost:5173` |
-| Backend | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Optional Razorpay verification credentials | Optional | Empty |
+| Backend | `NODE_ENV` | Runtime environment (`development`, `production`, `test`) | Prod | `development` |
+| Backend | `PORT` | Express listening port | Optional | `5000` |
+| Backend | `MONGODB_URI` | MongoDB connection URI (non-localhost enforced in prod) | Yes (prod) | `mongodb://127.0.0.1:27017/splitora` |
+| Backend | `JWT_SECRET` | Secret for signing access JWTs | Yes | Strong random secret |
+| Backend | `JWT_REFRESH_SECRET` | Secret for signing refresh JWTs | Recommended | Different strong secret |
+| Backend | `JWT_ACCESS_EXPIRES_IN` | Access token lifetime | Optional | `15m` |
+| Backend | `JWT_REFRESH_EXPIRES_IN` | Refresh token lifetime | Optional | `7d` |
+| Backend | `CLIENT_ORIGIN` | Allowed frontend origin(s) for CORS and invite URLs | Yes (prod) | `http://localhost:5173` |
+| Backend | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Optional Razorpay VPA/order/webhook verification keys | Optional | Empty |
 | Frontend | `VITE_API_BASE_URL` | Backend API base URL (`https://...` in prod) | Yes (prod) | `/api` |
 
-## Security, Error Handling & Testing
+## Security & Testing
 
-- **Security:** `bcryptjs` hashes, SHA-256 hashed refresh/invite tokens, security headers (`nosniff`, `DENY`, `no-referrer`), `100kb` payload limit, recursive `$`-operator sanitization, and in-memory IP rate limiting (`30 req/min`) on `/auth/register`, `/auth/login`, `/auth/refresh`. Known `npm audit` advisories exist in `react-router-dom` (`7.x` major fix) and `mongoose`/`mongodb` (`9.x` major fix); multi-instance scaling would need Redis-backed rate limiting.
-- **Validation & Errors:** Centralized `errorMiddleware.js` normalizes `AppError`, Mongoose validation (`400`), duplicate key errors (`400`/`409`), `401` expired auth, `403` group access errors, `410` expired/revoked invites, and `503` DB unavailability.
-- **Tests:** Run `cd backend && npm test` -> **34/34 tests passing across 9 suites** (`api`, `advancedFeatures`, `invitations`, `splitAndBalance`, `upiAndPayments`). Run `cd frontend && npm run build` to verify the production Vite bundle.
+- **Security:** `bcryptjs` password hashes (`select: false`), SHA-256 hashed refresh and invitation tokens, `HttpOnly` cookies (`SameSite=None; Secure` in production), HTTP security headers (`nosniff`, `DENY`, `no-referrer`), `100kb` JSON payload cap, recursive `$`-operator sanitization, and fixed-window IP rate limiting (`30 req/min`) on auth endpoints. `.gitignore` excludes all `.env*` files.
+- **Dependency Notes:** `npm audit` reports advisories fixed by major upgrades (`react-router-dom` `7.x`, `mongoose` `9.x`) to evaluate prior to scaling; the auth rate limiter stores counters in process memory (single-instance).
+- **Tests:** Run `cd backend && npm test` (latest verified run: **34/34 tests passing across 9 suites** using `node --test`, Supertest, and `mongodb-memory-server`) and `cd frontend && npm run build`.
 
-## Deployment (Vercel + Render + MongoDB Atlas)
+## Deployment & Project Notes
 
-External live deployment is not yet executed; configuration is prepared as follows:
-
-- **MongoDB Atlas:** Provision cluster, configure Render IP access, and copy `mongodb+srv://...` URI.
-- **Render (Backend):** Root `backend`, Build `npm ci`, Start `npm start` (keeps persistent 60s recurring scheduler running; `server.js` fails fast if `NODE_ENV=production` lacks external `MONGODB_URI`, `JWT_SECRET`, or `CLIENT_ORIGIN`).
-- **Vercel (Frontend):** Root `frontend`, Build `npm run build`, Output `dist`, SPA rewrites in `frontend/vercel.json`, and `VITE_API_BASE_URL=https://<render-service>.onrender.com`. *(Cross-domain deployments without an `/api` rewrite rely on third-party `SameSite=None` cookies, which strict browser privacy modes may block.)*
-
-## Contributing, License & Author
-
-- **Contributing:** Fork, branch from `main`, run `npm test` and `npm run build`, never commit `.env` files, and submit a PR.
-- **License:** No `LICENSE` file exists yet; add one (e.g., MIT) before public distribution.
-- **Author:** **Pragya Gupta** — [github.com/pragyagupta5467-create/splitora](https://github.com/pragyagupta5467-create/splitora)
+- **Target Architecture:** Frontend on **Vercel** (`frontend`, `npm run build` → `dist`, SPA rewrites in [vercel.json](frontend/vercel.json)), persistent Node backend on **Render** (`backend`, `npm ci`, `npm start` for the 60s recurring scheduler), and **MongoDB Atlas**. External live deployment has not yet been executed.
+- **Future Improvements:** Major-version `mongoose@9` / `react-router-dom@7` upgrades, optional Vercel `/api/*` rewrite for first-party cookies, Redis-backed rate limiting, receipt uploads, email notifications, and multi-currency support.
+- **Contributing:** Fork the repo, create a feature branch, verify `npm test` and `npm run build`, keep `.env` files untracked, and submit a pull request.
+- **License & Author:** No `LICENSE` file exists yet in the repository root. Built by **Pragya Gupta** ([github.com/pragyagupta5467-create/splitora](https://github.com/pragyagupta5467-create/splitora)).

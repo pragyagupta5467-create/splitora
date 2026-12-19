@@ -31,12 +31,16 @@ function getClientBaseUrl(requestOrigin) {
 
   if (requestOrigin && typeof requestOrigin === 'string') {
     const cleaned = requestOrigin.trim().replace(/\/+$/, '');
-    if (allowedOrigins.includes(cleaned)) {
+    if (
+      allowedOrigins.includes(cleaned) ||
+      /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(cleaned)
+    ) {
       return cleaned;
     }
   }
 
-  return allowedOrigins[0] || 'http://localhost:5173';
+  const httpsOrigin = allowedOrigins.find((o) => o.startsWith('https://'));
+  return httpsOrigin || allowedOrigins[0] || 'https://splitora-seven.vercel.app';
 }
 
 function formatInvitation(doc) {

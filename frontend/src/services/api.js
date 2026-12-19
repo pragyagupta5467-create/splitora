@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const DEFAULT_API_BASE_URL = 'https://splitora-seven.vercel.app';
+const DEFAULT_API_BASE_URL = 'https://splitora-backend-6j5i.onrender.com';
 
 function resolveApiBaseUrl() {
   const configured = (import.meta.env.VITE_API_BASE_URL || '').trim();

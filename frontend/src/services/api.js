@@ -1,9 +1,11 @@
 import axios from 'axios';
 
+const DEFAULT_API_BASE_URL = 'https://splitora-seven.vercel.app';
+
 function resolveApiBaseUrl() {
   const configured = (import.meta.env.VITE_API_BASE_URL || '').trim();
   if (!configured) {
-    return '/api';
+    return DEFAULT_API_BASE_URL;
   }
   return configured.replace(/\/+$/, '');
 }

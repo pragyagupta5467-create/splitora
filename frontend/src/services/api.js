@@ -1,6 +1,14 @@
 import axios from 'axios';
 
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
+function resolveApiBaseUrl() {
+  const configured = (import.meta.env.VITE_API_BASE_URL || '').trim();
+  if (!configured) {
+    return '/api';
+  }
+  return configured.replace(/\/+$/, '');
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
 
 // Short-lived access token kept strictly in JS memory (never in localStorage).
 // Long-lived session persistence is handled via the HttpOnly refresh token cookie.
@@ -26,7 +34,8 @@ const api = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 15000,
+  // 45s timeout avoids false Network Errors when hosted backends wake from cold start
+  timeout: 45000,
 });
 
 api.interceptors.request.use((config) => {
@@ -39,7 +48,7 @@ api.interceptors.request.use((config) => {
 async function refreshAccessToken() {
   if (!refreshPromise) {
     refreshPromise = axios
-      .post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, timeout: 15000 })
+      .post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, timeout: 45000 })
       .then((res) => {
         const nextToken = res?.data?.accessToken || res?.data?.token || null;
         setAccessToken(nextToken);
@@ -53,7 +62,18 @@ async function refreshAccessToken() {
 }
 
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const contentType = String(response?.headers?.['content-type'] || '').toLowerCase();
+    const isBlobResponse = response?.config?.responseType === 'blob';
+    if (!isBlobResponse && contentType.includes('text/html')) {
+      const err = new Error(
+        `API returned HTML instead of JSON from "${API_BASE_URL}". Configure VITE_API_BASE_URL to your deployed backend URL.`
+      );
+      err.status = 502;
+      return Promise.reject(err);
+    }
+    return response;
+  },
   async (error) => {
     const status = error?.response?.status;
     const originalRequest = error?.config;
@@ -96,10 +116,18 @@ api.interceptors.response.use(
 
 function formatApiError(error) {
   const status = error?.response?.status;
+
   if (!error?.response) {
-    const err = new Error(
-      'Unable to reach the Splitora backend server. Check that Express and MongoDB are running.'
-    );
+    let message =
+      'Unable to reach the Splitora backend server. Verify the backend URL, server status, and CORS configuration.';
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      message = 'No internet connection detected. Please reconnect and try again.';
+    } else if (error?.code === 'ECONNABORTED') {
+      message = 'The backend server took too long to respond. Please try again in a few seconds.';
+    }
+
+    const err = new Error(message);
     err.status = 0;
     return err;
   }

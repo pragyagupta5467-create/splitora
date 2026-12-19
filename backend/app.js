@@ -1,20 +1,37 @@
 const express = require('express');
 const cors = require('cors');
+const mongoose = require('mongoose');
 const env = require('./config/env');
+const { ensureDbConnection } = require('./config/db');
+const AppError = require('./utils/appError');
 const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
 const groupRoutes = require('./routes/groupRoutes');
 const analyticsRoutes = require('./routes/analyticsRoutes');
 const paymentRoutes = require('./routes/paymentRoutes');
 const invitationRoutes = require('./routes/invitationRoutes');
+const recurringRoutes = require('./routes/recurringRoutes');
 const { handleRazorpayWebhook } = require('./controllers/paymentController');
+const { securityHeaders, sanitizeInputs } = require('./middleware/securityMiddleware');
 const { notFoundHandler, errorHandler } = require('./middleware/errorMiddleware');
 
 const app = express();
 
+app.disable('x-powered-by');
+app.use(securityHeaders);
+
+// Trust reverse proxy headers (Render, Railway, Vercel, Nginx) for HTTPS cookies
+app.set('trust proxy', 1);
+
+function normalizeOrigin(origin) {
+  return String(origin || '')
+    .trim()
+    .replace(/\/+$/, '');
+}
+
 const allowedOrigins = env.clientOrigin
   .split(',')
-  .map((origin) => origin.trim())
+  .map(normalizeOrigin)
   .filter(Boolean);
 
 function isLocalDevOrigin(origin) {
@@ -24,14 +41,20 @@ function isLocalDevOrigin(origin) {
 app.use(
   cors({
     origin(origin, callback) {
+      if (!origin) {
+        return callback(null, true);
+      }
+      const normalized = normalizeOrigin(origin);
       if (
-        !origin ||
-        allowedOrigins.includes(origin) ||
-        (env.nodeEnv !== 'production' && isLocalDevOrigin(origin))
+        allowedOrigins.includes(normalized) ||
+        (env.nodeEnv !== 'production' && isLocalDevOrigin(normalized))
       ) {
         return callback(null, true);
       }
-      return callback(new Error('CORS origin not allowed'));
+      if (env.nodeEnv !== 'test') {
+        console.warn(`[CORS] Blocked request from origin: ${origin}`);
+      }
+      return callback(new AppError(`CORS origin not allowed: ${origin}`, 403));
     },
     credentials: true,
   })
@@ -43,19 +66,57 @@ app.post(
   express.raw({ type: 'application/json' }),
   handleRazorpayWebhook
 );
+app.post(
+  '/api/payments/webhooks/razorpay',
+  express.raw({ type: 'application/json' }),
+  handleRazorpayWebhook
+);
 
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
+app.use(sanitizeInputs);
 
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', service: 'splitora-backend' });
+function healthHandler(req, res) {
+  res.json({
+    status: 'ok',
+    service: 'splitora-backend',
+    dbConnected: mongoose.connection.readyState === 1,
+  });
+}
+
+app.get('/health', healthHandler);
+app.get('/api/health', healthHandler);
+
+// Ensure MongoDB is connected on cold-start/serverless requests or after transient drops
+app.use(async (req, res, next) => {
+  if (process.env.NODE_ENV === 'test' || mongoose.connection.readyState === 1) {
+    return next();
+  }
+  try {
+    await ensureDbConnection();
+    return next();
+  } catch (err) {
+    console.error('[MongoDB] Connection unavailable during request:', err.message);
+    return next(
+      new AppError(
+        'Database connection unavailable. Please verify MongoDB connectivity and try again.',
+        503
+      )
+    );
+  }
 });
 
-app.use('/auth', authRoutes);
-app.use('/users', userRoutes);
-app.use('/groups', groupRoutes);
-app.use('/payments', paymentRoutes);
-app.use('/invitations', invitationRoutes);
-app.use('/', analyticsRoutes);
+const apiRouter = express.Router();
+apiRouter.use('/auth', authRoutes);
+apiRouter.use('/users', userRoutes);
+apiRouter.use('/groups', groupRoutes);
+apiRouter.use('/payments', paymentRoutes);
+apiRouter.use('/invitations', invitationRoutes);
+apiRouter.use('/recurring-expenses', recurringRoutes);
+apiRouter.use('/', analyticsRoutes);
+
+// Mount at both `/` (direct backend URL / Vite rewritten `/api`) and `/api` (unstripped proxy URLs)
+app.use('/api', apiRouter);
+app.use('/', apiRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

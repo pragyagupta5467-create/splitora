@@ -345,6 +345,10 @@ export default function OverviewPage() {
         groups={overview?.myGroups || []}
         currentUserId={user?.id}
         onSaveExpense={handleSaveExpense}
+        onRecurringCreated={async (rule) => {
+          toast.success(`Scheduled "${rule.description}" (${rule.frequency}).`, 'Recurring added');
+          await loadData();
+        }}
         onPayRequest={handlePayRequest}
       />
 

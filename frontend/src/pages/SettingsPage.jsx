@@ -33,10 +33,13 @@ const VERIFICATION_BADGES = {
 };
 
 export default function SettingsPage() {
-  const { user, savePreferences, logout } = useAuth();
+  const { user, savePreferences, saveProfile, logout } = useAuth();
   const { theme, setTheme } = useTheme();
   const toast = useToast();
   const navigate = useNavigate();
+
+  const [profileName, setProfileName] = useState(user?.name || '');
+  const [savingProfile, setSavingProfile] = useState(false);
 
   const [compactMode, setCompactMode] = useState(Boolean(user?.preferences?.compactMode));
   const [showPaisePreview, setShowPaisePreview] = useState(
@@ -74,6 +77,24 @@ export default function SettingsPage() {
       active = false;
     };
   }, []);
+
+  async function handleSaveProfile(e) {
+    e.preventDefault();
+    const trimmed = profileName.trim();
+    if (trimmed.length < 2) {
+      toast.error('Full name must be at least 2 characters.');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      await saveProfile({ name: trimmed });
+      toast.success('Profile updated.', 'Profile saved');
+    } catch (err) {
+      toast.error(err.message || 'Could not update profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  }
 
   async function handleThemeSelect(selectedTheme) {
     setTheme(selectedTheme);
@@ -168,6 +189,25 @@ export default function SettingsPage() {
               <p className="text-sm text-slate-500 dark:text-slate-400">{user?.email}</p>
             </div>
           </div>
+
+          <form onSubmit={handleSaveProfile} className="mt-4 flex gap-2">
+            <input
+              type="text"
+              value={profileName}
+              onChange={(e) => setProfileName(e.target.value)}
+              placeholder="Full name"
+              disabled={savingProfile}
+              aria-label="Full name"
+              className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-lavender-500 focus:outline-none dark:border-slate-700 dark:bg-navy-950 dark:text-white"
+            />
+            <button
+              type="submit"
+              disabled={savingProfile}
+              className="rounded-xl bg-navy-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60 dark:bg-lavender-500"
+            >
+              {savingProfile ? 'Saving...' : 'Update Name'}
+            </button>
+          </form>
 
           <dl className="mt-6 space-y-3 border-t border-slate-100 pt-5 text-sm dark:border-slate-800">
             <div className="flex items-center justify-between">

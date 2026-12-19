@@ -211,6 +211,10 @@ export default function GroupsPage() {
         groups={groups}
         currentUserId={user?.id}
         onSaveExpense={handleSaveExpense}
+        onRecurringCreated={async (rule) => {
+          toast.success(`Scheduled "${rule.description}" (${rule.frequency}).`, 'Recurring added');
+          await loadGroups();
+        }}
         onPayRequest={handlePayRequest}
       />
 

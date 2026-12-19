@@ -230,6 +230,34 @@ async function createSharesAndPaymentRequestsForExpense({ group, expense, paidBy
 }
 
 /**
+ * Removes unpaid shares, requests, and payment transactions for an expense being edited or deleted.
+ * Rejects the operation if any payment request for this expense is already PAID.
+ */
+async function cleanupExpensePaymentRecords(expenseId, actionLabel = 'modify') {
+  const paidExists = await PaymentRequest.exists({
+    expense: expenseId,
+    status: 'PAID',
+  });
+  if (paidExists) {
+    throw new AppError(
+      `Cannot ${actionLabel} an expense that already has completed payments`,
+      400
+    );
+  }
+
+  const requests = await PaymentRequest.find({ expense: expenseId }).select('_id');
+  const reqIds = requests.map((r) => r._id);
+
+  await Promise.all([
+    ExpenseShare.deleteMany({ expense: expenseId }),
+    reqIds.length > 0
+      ? PaymentTransaction.deleteMany({ paymentRequest: { $in: reqIds } })
+      : Promise.resolve(),
+    PaymentRequest.deleteMany({ expense: expenseId }),
+  ]);
+}
+
+/**
  * Creates (or reuses existing PENDING/INITIATED) PaymentRequest from a Smart Settlement suggestion.
  */
 async function createOrGetRequestFromSettlement({ groupId, userId, toUser, amount }) {
@@ -756,6 +784,7 @@ module.exports = {
   savePaymentSettings,
   removePaymentSettings,
   createSharesAndPaymentRequestsForExpense,
+  cleanupExpensePaymentRecords,
   createOrGetRequestFromSettlement,
   initiatePaymentRequest,
   cancelPaymentAttempt,

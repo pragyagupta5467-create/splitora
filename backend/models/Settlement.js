@@ -56,4 +56,6 @@ const settlementSchema = new mongoose.Schema(
   }
 );
 
+settlementSchema.index({ group: 1, createdAt: -1 });
+
 module.exports = mongoose.model('Settlement', settlementSchema);

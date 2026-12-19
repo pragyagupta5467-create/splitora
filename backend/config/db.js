@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const env = require('./env');
 
 let listenersAttached = false;
+let pendingConnection = null;
 
 async function connectDB(uri = env.mongodbUri) {
   if (!uri) {
@@ -21,15 +22,36 @@ async function connectDB(uri = env.mongodbUri) {
     });
   }
 
-  await mongoose.connect(uri, {
-    serverSelectionTimeoutMS: 5000,
-    maxPoolSize: 10,
-  });
-  return mongoose.connection;
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+
+  if (!pendingConnection) {
+    pendingConnection = mongoose
+      .connect(uri, {
+        serverSelectionTimeoutMS: 10000,
+        socketTimeoutMS: 45000,
+        maxPoolSize: 10,
+      })
+      .then(() => mongoose.connection)
+      .finally(() => {
+        pendingConnection = null;
+      });
+  }
+
+  return pendingConnection;
+}
+
+async function ensureDbConnection(uri = env.mongodbUri) {
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+  return connectDB(uri);
 }
 
 async function disconnectDB() {
+  pendingConnection = null;
   await mongoose.disconnect();
 }
 
-module.exports = { connectDB, disconnectDB };
+module.exports = { connectDB, ensureDbConnection, disconnectDB };

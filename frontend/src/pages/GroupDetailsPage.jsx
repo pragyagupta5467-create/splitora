@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import AddExpenseModal from '../components/AddExpenseModal';
 import AlertBanner from '../components/AlertBanner';
 import AppShell from '../components/AppShell';
+import ConfirmDialog from '../components/ConfirmDialog';
 import ExpenseList from '../components/ExpenseList';
 import GroupIcon from '../components/GroupIcon';
 import InviteMembersModal from '../components/InviteMembersModal';
@@ -17,11 +18,14 @@ import { useToast } from '../context/ToastContext';
 import { useAuth } from '../hooks/useAuth';
 import {
   addGroupExpense,
+  deleteGroupExpense,
   downloadGroupExpensesCsv,
   fetchGroupDetails,
   recordGroupSettlement,
+  updateGroupExpense,
 } from '../services/groupService';
 import { createRequestFromSettlement } from '../services/paymentService';
+import { fetchRecurringExpenses } from '../services/recurringService';
 import { formatPaise } from '../utils/money';
 
 export default function GroupDetailsPage() {
@@ -30,9 +34,13 @@ export default function GroupDetailsPage() {
   const toast = useToast();
 
   const [details, setDetails] = useState(null);
+  const [recurringRules, setRecurringRules] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [addExpenseOpen, setAddExpenseOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState(null);
+  const [deletingExpense, setDeletingExpense] = useState(null);
+  const [deletingLoading, setDeletingLoading] = useState(false);
   const [settleModalOpen, setSettleModalOpen] = useState(false);
   const [selectedTransfer, setSelectedTransfer] = useState(null);
 
@@ -45,8 +53,12 @@ export default function GroupDetailsPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await fetchGroupDetails(groupId);
+      const [data, recurringList] = await Promise.all([
+        fetchGroupDetails(groupId),
+        fetchRecurringExpenses(groupId).catch(() => []),
+      ]);
       setDetails(data);
+      setRecurringRules(recurringList);
     } catch (err) {
       setError(err.message || 'Unable to load group details.');
     } finally {
@@ -67,6 +79,38 @@ export default function GroupDetailsPage() {
       'Expense saved'
     );
     return result;
+  }
+
+  async function handleUpdateExpense(targetGroupId, expenseId, payload) {
+    const result = await updateGroupExpense(targetGroupId, expenseId, payload);
+    const refreshed = await fetchGroupDetails(targetGroupId);
+    setDetails(refreshed);
+    toast.success(
+      `Updated "${result.expense.description}" (${formatPaise(result.expense.amount)}).`,
+      'Expense updated'
+    );
+    return result;
+  }
+
+  async function handleConfirmDeleteExpense() {
+    if (!deletingExpense) return;
+    setDeletingLoading(true);
+    try {
+      await deleteGroupExpense(groupId, deletingExpense.id);
+      const refreshed = await fetchGroupDetails(groupId);
+      setDetails(refreshed);
+      toast.info(`Deleted "${deletingExpense.description}" and recalculated balances.`);
+      setDeletingExpense(null);
+    } catch (err) {
+      toast.error(err.message || 'Unable to delete expense.');
+    } finally {
+      setDeletingLoading(false);
+    }
+  }
+
+  async function handleRecurringCreated(rule) {
+    toast.success(`Scheduled "${rule.description}" (${rule.frequency}).`, 'Recurring added');
+    await loadGroupDetails();
   }
 
   async function handleRecordSettlement(payload) {
@@ -168,7 +212,10 @@ export default function GroupDetailsPage() {
             </button>
             <button
               type="button"
-              onClick={() => setAddExpenseOpen(true)}
+              onClick={() => {
+                setEditingExpense(null);
+                setAddExpenseOpen(true);
+              }}
               className="rounded-xl bg-navy-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 dark:bg-lavender-500 dark:hover:bg-lavender-600"
             >
               + Add Expense
@@ -346,20 +393,89 @@ export default function GroupDetailsPage() {
                   </div>
                 )}
               </section>
+
+              {recurringRules.length > 0 && (
+                <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card dark:border-slate-800 dark:bg-navy-900">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                        Recurring Bills
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        Scheduled expenses for {details.group.name}
+                      </p>
+                    </div>
+                    <Link
+                      to="/recurring"
+                      className="text-xs font-semibold text-lavender-600 hover:underline dark:text-lavender-300"
+                    >
+                      Manage →
+                    </Link>
+                  </div>
+                  <div className="mt-3 space-y-2">
+                    {recurringRules.slice(0, 4).map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs dark:border-slate-800 dark:bg-navy-950/60"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-slate-900 dark:text-white">
+                            {rule.description}
+                          </p>
+                          <p className="text-[11px] capitalize text-slate-500 dark:text-slate-400">
+                            {rule.frequency} · Next {new Date(rule.nextRunAt).toLocaleDateString('en-IN')} ·{' '}
+                            {rule.status}
+                          </p>
+                        </div>
+                        <span className="font-bold text-slate-900 tabular-nums dark:text-white">
+                          {formatPaise(rule.amount)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
             </div>
 
             <div className="lg:col-span-7">
-              <ExpenseList expenses={details.expenses} settlements={details.settlements} />
+              <ExpenseList
+                expenses={details.expenses}
+                settlements={details.settlements}
+                onEditExpense={(exp) => {
+                  setEditingExpense(exp);
+                  setAddExpenseOpen(true);
+                }}
+                onDeleteExpense={(exp) => setDeletingExpense(exp)}
+              />
             </div>
           </div>
 
           <AddExpenseModal
             isOpen={addExpenseOpen}
-            onClose={() => setAddExpenseOpen(false)}
+            onClose={() => {
+              setAddExpenseOpen(false);
+              setEditingExpense(null);
+            }}
             fixedGroup={details.group}
             currentUserId={user?.id}
+            editingExpense={editingExpense}
             onSaveExpense={handleAddExpense}
+            onUpdateExpense={handleUpdateExpense}
+            onRecurringCreated={handleRecurringCreated}
             onPayRequest={handleOpenPayRequest}
+          />
+
+          <ConfirmDialog
+            isOpen={Boolean(deletingExpense)}
+            title="Delete Expense?"
+            description={`Delete "${deletingExpense?.description}" (${formatPaise(
+              deletingExpense?.amount || 0
+            )})? Group balances and unpaid payment requests will update immediately.`}
+            confirmLabel="Delete Expense"
+            variant="danger"
+            loading={deletingLoading}
+            onConfirm={handleConfirmDeleteExpense}
+            onCancel={() => setDeletingExpense(null)}
           />
 
           <SettleUpModal

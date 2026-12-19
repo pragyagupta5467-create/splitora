@@ -67,6 +67,30 @@ const expenseSchema = new mongoose.Schema(
       ref: 'User',
       required: [true, 'paidBy user ID is required'],
     },
+    expenseDate: {
+      type: Date,
+      default: Date.now,
+      index: true,
+    },
+    splitType: {
+      type: String,
+      enum: ['equal', 'exact', 'percentage', 'shares'],
+      default: 'equal',
+    },
+    splitMeta: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    recurringExpense: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'RecurringExpense',
+      default: null,
+      index: true,
+    },
+    scheduledFor: {
+      type: Date,
+      default: null,
+    },
     splits: {
       type: [splitEntrySchema],
       required: true,
@@ -80,6 +104,15 @@ const expenseSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+  }
+);
+
+expenseSchema.index({ group: 1, expenseDate: -1, createdAt: -1 });
+expenseSchema.index(
+  { recurringExpense: 1, scheduledFor: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { recurringExpense: { $type: 'objectId' } },
   }
 );
 

@@ -54,7 +54,7 @@ async function loadUserWorkspaceData(userId) {
     Expense.find({ group: { $in: groupIds } })
       .populate('paidBy', 'name email')
       .populate('splits.user', 'name email')
-      .sort({ createdAt: -1 }),
+      .sort({ expenseDate: -1, createdAt: -1 }),
     Settlement.find({ group: { $in: groupIds } })
       .populate('fromUser', 'name email')
       .populate('toUser', 'name email')
@@ -78,7 +78,8 @@ function buildMonthlySeries(expenses, userId) {
   }
 
   for (const exp of expenses) {
-    const key = getMonthKey(exp.createdAt);
+    const effectiveDate = exp.expenseDate || exp.createdAt;
+    const key = getMonthKey(effectiveDate);
     if (!monthMap.has(key)) {
       monthMap.set(key, {
         monthKey: key,
@@ -197,6 +198,7 @@ function buildUnifiedTransactions(groups, expenses, settlements, groupMap, userI
     const gid = exp.group.toString();
     const group = groupMap.get(gid);
     const mySplit = exp.splits.find((s) => s.user._id.toString() === userId);
+    const effectiveDate = exp.expenseDate || exp.createdAt;
     items.push({
       id: exp._id.toString(),
       type: 'expense',
@@ -208,7 +210,7 @@ function buildUnifiedTransactions(groups, expenses, settlements, groupMap, userI
       mySharePaise: mySplit ? mySplit.amount : 0,
       actor: formatUser(exp.paidBy),
       isPaidByMe: exp.paidBy._id.toString() === userId,
-      createdAt: exp.createdAt,
+      createdAt: effectiveDate,
     });
   }
 
@@ -312,12 +314,151 @@ async function getAnalyticsOverview(userId) {
   const averageExpensePaise =
     expenses.length > 0 ? Math.floor(totalSpendPaise / expenses.length) : 0;
 
+  const now = new Date();
+  const currentMonthKey = getMonthKey(now);
+  const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const previousMonthKey = getMonthKey(prevMonthDate);
+
+  const currentMonthEntry = monthlySpending.find((m) => m.monthKey === currentMonthKey) || {
+    monthKey: currentMonthKey,
+    label: getMonthLabel(currentMonthKey),
+    totalGroupSpendPaise: 0,
+    myPaidPaise: 0,
+    mySharePaise: 0,
+  };
+  const previousMonthEntry = monthlySpending.find((m) => m.monthKey === previousMonthKey) || {
+    monthKey: previousMonthKey,
+    label: getMonthLabel(previousMonthKey),
+    totalGroupSpendPaise: 0,
+    myPaidPaise: 0,
+    mySharePaise: 0,
+  };
+
+  const monthDeltaPaise =
+    currentMonthEntry.totalGroupSpendPaise - previousMonthEntry.totalGroupSpendPaise;
+  const monthChangePercent =
+    previousMonthEntry.totalGroupSpendPaise > 0
+      ? Math.round((monthDeltaPaise * 100) / previousMonthEntry.totalGroupSpendPaise)
+      : null;
+
+  const monthComparison = {
+    currentMonthLabel: currentMonthEntry.label,
+    previousMonthLabel: previousMonthEntry.label,
+    currentMonthSpendPaise: currentMonthEntry.totalGroupSpendPaise,
+    previousMonthSpendPaise: previousMonthEntry.totalGroupSpendPaise,
+    currentMonthMySharePaise: currentMonthEntry.mySharePaise,
+    previousMonthMySharePaise: previousMonthEntry.mySharePaise,
+    deltaPaise: monthDeltaPaise,
+    changePercent: monthChangePercent,
+  };
+
+  // Per-category comparison between current and previous month
+  const catCurrentMonth = new Map();
+  const catPreviousMonth = new Map();
+  const contributorMap = new Map();
+
+  for (const grp of groups) {
+    for (const member of grp.members) {
+      const mid = member._id.toString();
+      if (!contributorMap.has(mid)) {
+        contributorMap.set(mid, {
+          user: formatUser(member),
+          totalPaidPaise: 0,
+          totalSharePaise: 0,
+          expenseCountPaid: 0,
+        });
+      }
+    }
+  }
+
+  for (const exp of expenses) {
+    const key = getMonthKey(exp.expenseDate || exp.createdAt);
+    const cat = exp.category || 'General';
+    if (key === currentMonthKey) {
+      catCurrentMonth.set(cat, (catCurrentMonth.get(cat) || 0) + exp.amount);
+    } else if (key === previousMonthKey) {
+      catPreviousMonth.set(cat, (catPreviousMonth.get(cat) || 0) + exp.amount);
+    }
+
+    const payerId = exp.paidBy._id.toString();
+    if (!contributorMap.has(payerId)) {
+      contributorMap.set(payerId, {
+        user: formatUser(exp.paidBy),
+        totalPaidPaise: 0,
+        totalSharePaise: 0,
+        expenseCountPaid: 0,
+      });
+    }
+    const payerRec = contributorMap.get(payerId);
+    payerRec.totalPaidPaise += exp.amount;
+    payerRec.expenseCountPaid += 1;
+
+    for (const split of exp.splits) {
+      const sid = split.user._id.toString();
+      if (!contributorMap.has(sid)) {
+        contributorMap.set(sid, {
+          user: formatUser(split.user),
+          totalPaidPaise: 0,
+          totalSharePaise: 0,
+          expenseCountPaid: 0,
+        });
+      }
+      contributorMap.get(sid).totalSharePaise += split.amount;
+    }
+  }
+
+  const contributionBreakdown = Array.from(contributorMap.values())
+    .map((entry) => ({
+      ...entry,
+      netPaise: entry.totalPaidPaise - entry.totalSharePaise,
+      paidPercent: totalSpendPaise > 0 ? Math.round((entry.totalPaidPaise * 100) / totalSpendPaise) : 0,
+    }))
+    .sort((a, b) => b.totalPaidPaise - a.totalPaidPaise || b.totalSharePaise - a.totalSharePaise);
+
+  let topCategoryDelta = null;
+  for (const [cat, currPaise] of catCurrentMonth.entries()) {
+    const prevPaise = catPreviousMonth.get(cat) || 0;
+    if (prevPaise > 0) {
+      const pct = Math.round(((currPaise - prevPaise) * 100) / prevPaise);
+      if (
+        !topCategoryDelta ||
+        Math.abs(currPaise - prevPaise) > Math.abs(topCategoryDelta.deltaPaise)
+      ) {
+        topCategoryDelta = {
+          category: cat,
+          currentPaise: currPaise,
+          previousPaise: prevPaise,
+          deltaPaise: currPaise - prevPaise,
+          changePercent: pct,
+        };
+      }
+    }
+  }
+
   const insights = [];
+  if (topCategoryDelta && topCategoryDelta.changePercent !== 0) {
+    const dir = topCategoryDelta.changePercent > 0 ? 'more' : 'less';
+    insights.push({
+      id: 'category-mom-delta',
+      title: `You spent ${Math.abs(topCategoryDelta.changePercent)}% ${dir} on ${topCategoryDelta.category} this month compared to last month.`,
+      detail: `${currentMonthEntry.label} vs ${previousMonthEntry.label} across shared groups.`,
+      amountPaise: topCategoryDelta.currentPaise,
+    });
+  } else if (monthComparison.changePercent !== null && monthComparison.changePercent !== 0) {
+    const dir = monthComparison.changePercent > 0 ? 'higher' : 'lower';
+    insights.push({
+      id: 'overall-mom-delta',
+      title: `Monthly spending is ${Math.abs(monthComparison.changePercent)}% ${dir} than ${previousMonthEntry.label}.`,
+      detail: `Compared across all recorded group expenses.`,
+      amountPaise: monthComparison.currentMonthSpendPaise,
+    });
+  }
+
   if (categoryBreakdown.length > 0) {
     const topCat = categoryBreakdown[0];
     insights.push({
       id: 'top-category',
-      title: `Highest spending category: ${topCat.category}`,
+      title: `${topCat.category} is your highest spending category.`,
       detail: `${topCat.sharePercent}% of total group expenses across ${topCat.count} ${
         topCat.count === 1 ? 'expense' : 'expenses'
       }.`,
@@ -328,12 +469,14 @@ async function getAnalyticsOverview(userId) {
     const topGrp = groupComparison[0];
     insights.push({
       id: 'top-group',
-      title: `Most active group: ${topGrp.name}`,
-      detail: `${topGrp.expenseCount} expenses shared among ${topGrp.memberCount} members.`,
+      title: `Your ${topGrp.name} group has the highest shared expenses.`,
+      detail: `${topGrp.expenseCount} ${
+        topGrp.expenseCount === 1 ? 'expense' : 'expenses'
+      } shared among ${topGrp.memberCount} members.`,
       amountPaise: topGrp.totalSpentPaise,
     });
   }
-  if (expenses.length > 0) {
+  if (expenses.length > 0 && insights.length < 3) {
     insights.push({
       id: 'avg-expense',
       title: 'Average expense ticket size',
@@ -348,10 +491,14 @@ async function getAnalyticsOverview(userId) {
       averageExpensePaise,
       expenseCount: expenses.length,
       groupCount: groups.length,
+      currentMonthSpendPaise: monthComparison.currentMonthSpendPaise,
+      previousMonthSpendPaise: monthComparison.previousMonthSpendPaise,
     },
+    monthComparison,
     monthlySpending,
     categoryBreakdown,
     groupComparison,
+    contributionBreakdown,
     spendingTrends,
     insights,
   };

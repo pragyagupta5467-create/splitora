@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useToast } from '../context/ToastContext';
 import { useAuth } from '../hooks/useAuth';
+import { fetchAllUsers } from '../services/authService';
+import { addGroupMember, removeGroupMember, updateGroup } from '../services/groupService';
 import {
   createInvitation,
   fetchInvitations,
   revokeInvitation,
 } from '../services/invitationService';
 import AlertBanner from './AlertBanner';
+import { GROUP_ICON_OPTIONS } from './GroupIcon';
 import InviteLinkShareBox from './InviteLinkShareBox';
 import InviteStatusBadge from './InviteStatusBadge';
 import Spinner from './Spinner';
+import UserAvatar from './UserAvatar';
 
 export default function InviteMembersModal({
   isOpen,
@@ -22,24 +26,35 @@ export default function InviteMembersModal({
 
   const [invitedEmail, setInvitedEmail] = useState('');
   const [invitations, setInvitations] = useState([]);
+  const [allUsers, setAllUsers] = useState([]);
+  const [groupNameEdit, setGroupNameEdit] = useState('');
+  const [groupIconEdit, setGroupIconEdit] = useState('wallet');
+  const [savingGroup, setSavingGroup] = useState(false);
+  const [selectedUserId, setSelectedUserId] = useState('');
   const [latestLink, setLatestLink] = useState('');
   const [latestInviteId, setLatestInviteId] = useState('');
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [memberSaving, setMemberSaving] = useState(false);
+  const [removingId, setRemovingId] = useState('');
   const [revokingId, setRevokingId] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
 
   const isCreator = Boolean(group?.createdBy?.id && user?.id && group.createdBy.id === user.id);
 
-  const loadInvitations = useCallback(async () => {
+  const loadData = useCallback(async () => {
     if (!group?.id) return;
     setLoading(true);
     try {
-      const list = await fetchInvitations(group.id);
+      const [list, registeredUsers] = await Promise.all([
+        fetchInvitations(group.id),
+        fetchAllUsers(),
+      ]);
       setInvitations(list);
+      setAllUsers(registeredUsers);
     } catch (err) {
-      setError(err.message || 'Could not load invitations.');
+      setError(err.message || 'Could not load members and invitations.');
     } finally {
       setLoading(false);
     }
@@ -51,10 +66,16 @@ export default function InviteMembersModal({
     setLatestLink('');
     setLatestInviteId('');
     setInvitedEmail('');
-    loadInvitations();
-  }, [isOpen, loadInvitations]);
+    setSelectedUserId('');
+    setGroupNameEdit(group?.name || '');
+    setGroupIconEdit(group?.icon || 'wallet');
+    loadData();
+  }, [isOpen, group?.name, group?.icon, loadData]);
 
   if (!isOpen || !group) return null;
+
+  const currentMemberIds = new Set((group.members || []).map((m) => m.id));
+  const addableUsers = allUsers.filter((u) => !currentMemberIds.has(u.id));
 
   async function handleGenerateInvite(e) {
     e.preventDefault();
@@ -75,6 +96,59 @@ export default function InviteMembersModal({
       setError(err.message || 'Failed to generate invitation link.');
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function handleSaveGroupSettings(e) {
+    e.preventDefault();
+    const trimmed = groupNameEdit.trim();
+    if (!trimmed) {
+      setError('Group name is required.');
+      return;
+    }
+    setError('');
+    setSavingGroup(true);
+    try {
+      await updateGroup(group.id, { name: trimmed, icon: groupIconEdit });
+      toast.success('Group details updated.', 'Group saved');
+      if (onRefreshMembers) await onRefreshMembers();
+    } catch (err) {
+      setError(err.message || 'Unable to update group details.');
+    } finally {
+      setSavingGroup(false);
+    }
+  }
+
+  async function handleDirectAddMember(e) {
+    e.preventDefault();
+    if (!selectedUserId) return;
+    setError('');
+    setMemberSaving(true);
+    try {
+      await addGroupMember(group.id, selectedUserId);
+      setSelectedUserId('');
+      toast.success('Member added to the group.', 'Member added');
+      if (onRefreshMembers) await onRefreshMembers();
+      await loadData();
+    } catch (err) {
+      setError(err.message || 'Unable to add member.');
+    } finally {
+      setMemberSaving(false);
+    }
+  }
+
+  async function handleRemoveMember(member) {
+    setError('');
+    setRemovingId(member.id);
+    try {
+      await removeGroupMember(group.id, member.id);
+      toast.info(`Removed ${member.name} from ${group.name}.`);
+      if (onRefreshMembers) await onRefreshMembers();
+      await loadData();
+    } catch (err) {
+      setError(err.message || 'Unable to remove member.');
+    } finally {
+      setRemovingId('');
     }
   }
 
@@ -101,7 +175,7 @@ export default function InviteMembersModal({
     setError('');
     try {
       await Promise.all([
-        loadInvitations(),
+        loadData(),
         onRefreshMembers ? onRefreshMembers() : Promise.resolve(),
       ]);
       toast.info('Member list and invitation statuses refreshed.');
@@ -126,10 +200,10 @@ export default function InviteMembersModal({
               id="invite-members-title"
               className="text-lg font-semibold text-slate-900 dark:text-white"
             >
-              Invite a Friend to {group.name}
+              Manage & Invite Members — {group.name}
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Generate a single-use, expiring link. Friends register or sign in and join automatically.
+              Add registered users directly or share a secure invitation link.
             </p>
           </div>
           <button
@@ -146,15 +220,132 @@ export default function InviteMembersModal({
           <AlertBanner type="error" message={error} onDismiss={() => setError('')} />
         </div>
 
+        {isCreator && (
+          <form
+            onSubmit={handleSaveGroupSettings}
+            className="mt-4 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-navy-950/60"
+          >
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Edit Group Details
+            </h3>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                value={groupNameEdit}
+                onChange={(e) => setGroupNameEdit(e.target.value)}
+                maxLength={80}
+                disabled={savingGroup}
+                aria-label="Group name"
+                className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-navy-900 dark:text-white"
+              />
+              <select
+                value={groupIconEdit}
+                onChange={(e) => setGroupIconEdit(e.target.value)}
+                disabled={savingGroup}
+                aria-label="Group icon"
+                className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-navy-900 dark:text-white"
+              >
+                {GROUP_ICON_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                disabled={savingGroup}
+                className="rounded-xl bg-navy-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60 dark:bg-lavender-500"
+              >
+                {savingGroup ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Direct Member Addition & List */}
+        <div className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-navy-950/60">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Group Members ({group.members?.length || 0})
+          </h3>
+
+          <ul className="space-y-2">
+            {(group.members || []).map((member) => {
+              const isGroupCreator = member.id === group.createdBy?.id;
+              const canRemove = isCreator && !isGroupCreator && (group.members?.length || 0) > 2;
+              return (
+                <li
+                  key={member.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-navy-900"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <UserAvatar name={member.name} size="sm" />
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-slate-900 dark:text-white">
+                        {member.name}
+                        {member.id === user?.id ? ' (You)' : ''}
+                      </p>
+                      <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        {member.email}
+                      </p>
+                    </div>
+                  </div>
+                  {isGroupCreator ? (
+                    <span className="rounded bg-lavender-100 px-2 py-0.5 text-[10px] font-semibold text-lavender-700 dark:bg-lavender-500/20 dark:text-lavender-300">
+                      Creator
+                    </span>
+                  ) : (
+                    canRemove && (
+                      <button
+                        type="button"
+                        disabled={removingId === member.id}
+                        onClick={() => handleRemoveMember(member)}
+                        className="text-[11px] font-semibold text-rose-600 hover:underline disabled:opacity-50 dark:text-rose-400"
+                      >
+                        {removingId === member.id ? 'Removing...' : 'Remove'}
+                      </button>
+                    )
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+
+          {addableUsers.length > 0 && (
+            <form onSubmit={handleDirectAddMember} className="flex flex-col gap-2 pt-1 sm:flex-row">
+              <select
+                value={selectedUserId}
+                onChange={(e) => setSelectedUserId(e.target.value)}
+                disabled={memberSaving}
+                aria-label="Select registered user to add"
+                className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-navy-900 dark:text-white"
+              >
+                <option value="">Add registered user directly...</option>
+                {addableUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} ({u.email})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                disabled={!selectedUserId || memberSaving}
+                className="rounded-xl bg-navy-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-lavender-500"
+              >
+                {memberSaving ? 'Adding...' : 'Add Member'}
+              </button>
+            </form>
+          )}
+        </div>
+
         {isCreator ? (
           <>
-            <form onSubmit={handleGenerateInvite} className="mt-4 space-y-3">
+            <form onSubmit={handleGenerateInvite} className="mt-5 space-y-3">
               <div>
                 <label
                   htmlFor="invite-email-input"
                   className="block text-xs font-medium text-slate-700 dark:text-slate-200"
                 >
-                  Friend&apos;s email (optional — locks invite to that email)
+                  Invite a Friend by Link (email optional)
                 </label>
                 <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
                   <input

@@ -11,6 +11,7 @@ import InviteAcceptPage from './pages/InviteAcceptPage';
 import LoginPage from './pages/LoginPage';
 import OverviewPage from './pages/OverviewPage';
 import PaymentsPage from './pages/PaymentsPage';
+import RecurringExpensesPage from './pages/RecurringExpensesPage';
 import RegisterPage from './pages/RegisterPage';
 import SettingsPage from './pages/SettingsPage';
 import SettlementsPage from './pages/SettlementsPage';
@@ -32,6 +33,7 @@ export default function App() {
                 <Route path="/payments" element={<PaymentsPage />} />
                 <Route path="/settlements" element={<SettlementsPage />} />
                 <Route path="/analytics" element={<AnalyticsPage />} />
+                <Route path="/recurring" element={<RecurringExpensesPage />} />
                 <Route path="/activity" element={<ActivityPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
               </Route>

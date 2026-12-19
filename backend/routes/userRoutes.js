@@ -1,5 +1,5 @@
 const express = require('express');
-const { listUsers, updatePreferences } = require('../controllers/userController');
+const { listUsers, updatePreferences, updateProfile } = require('../controllers/userController');
 const {
   getPaymentSettings,
   savePaymentSettings,
@@ -11,6 +11,7 @@ const router = express.Router();
 
 router.use(authenticate);
 router.get('/', listUsers);
+router.patch('/me/profile', updateProfile);
 router.patch('/me/preferences', updatePreferences);
 router.get('/me/payment-settings', getPaymentSettings);
 router.put('/me/payment-settings', savePaymentSettings);

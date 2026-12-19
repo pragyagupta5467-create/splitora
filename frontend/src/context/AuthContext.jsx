@@ -6,6 +6,7 @@ import {
   logoutSession,
   registerCandidate,
   updateUserPreferences,
+  updateUserProfile,
 } from '../services/authService';
 import { useTheme } from './ThemeContext';
 
@@ -97,6 +98,12 @@ export function AuthProvider({ children }) {
     [setTheme]
   );
 
+  const saveProfile = useCallback(async (profile) => {
+    const updatedUser = await updateUserProfile(profile);
+    setUser(updatedUser);
+    return updatedUser;
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       await logoutSession();
@@ -115,8 +122,9 @@ export function AuthProvider({ children }) {
       register,
       logout,
       savePreferences,
+      saveProfile,
     }),
-    [user, initializing, login, register, logout, savePreferences]
+    [user, initializing, login, register, logout, savePreferences, saveProfile]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

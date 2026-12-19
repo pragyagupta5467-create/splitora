@@ -36,6 +36,11 @@ export default function AnalyticsPage() {
     ...(analytics?.groupComparison || []).map((g) => g.totalSpentPaise),
     100
   );
+  const maxContribution = Math.max(
+    ...(analytics?.contributionBreakdown || []).map((c) => c.totalPaidPaise),
+    100
+  );
+  const mom = analytics?.monthComparison;
 
   return (
     <AppShell
@@ -78,10 +83,19 @@ export default function AnalyticsPage() {
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card dark:border-slate-800 dark:bg-navy-900">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Active Groups
+                This Month ({mom?.currentMonthLabel || 'Current'})
               </p>
               <p className="mt-2 text-2xl font-bold text-slate-900 tabular-nums dark:text-white">
-                {analytics?.totals?.groupCount || 0}
+                {formatPaise(mom?.currentMonthSpendPaise || 0)}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                {mom?.changePercent !== null && mom?.changePercent !== undefined
+                  ? `${mom.changePercent > 0 ? '+' : ''}${mom.changePercent}% vs ${
+                      mom.previousMonthLabel
+                    } (${formatPaise(mom.previousMonthSpendPaise)})`
+                  : `Last month (${mom?.previousMonthLabel || 'Prev'}): ${formatPaise(
+                      mom?.previousMonthSpendPaise || 0
+                    )}`}
               </p>
             </div>
           </div>
@@ -184,6 +198,61 @@ export default function AnalyticsPage() {
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Individual Member Contributions Breakdown */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card dark:border-slate-800 dark:bg-navy-900">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Individual Contribution Breakdown
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Total paid vs shared obligation per group member across real expense records
+                </p>
+              </div>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                {analytics?.totals?.groupCount || 0} active{' '}
+                {(analytics?.totals?.groupCount || 0) === 1 ? 'group' : 'groups'}
+              </span>
+            </div>
+
+            {(analytics?.contributionBreakdown || []).length === 0 ? (
+              <div className="flex h-32 items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 text-xs text-slate-500 dark:border-slate-800 dark:bg-navy-950/50 dark:text-slate-400">
+                Add group expenses to inspect per-member spending contributions.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {analytics.contributionBreakdown.map((member) => {
+                  const widthPct = Math.round((member.totalPaidPaise * 100) / maxContribution);
+                  return (
+                    <div
+                      key={member.user.id}
+                      className="space-y-1.5 rounded-xl border border-slate-100 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-navy-950/60"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {member.user.name} ({member.paidPercent}% paid)
+                        </span>
+                        <span className="font-bold text-slate-900 tabular-nums dark:text-white">
+                          {formatPaise(member.totalPaidPaise)}
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-navy-900 to-lavender-500 dark:from-lavender-500 dark:to-lavender-300"
+                          style={{ width: `${Math.max(widthPct, member.totalPaidPaise > 0 ? 4 : 0)}%` }}
+                        />
+                      </div>
+                      <p className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                        Paid {formatPaise(member.totalPaidPaise)} · Total share{' '}
+                        {formatPaise(member.totalSharePaise)}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

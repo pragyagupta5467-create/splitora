@@ -1,6 +1,9 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { splitEqually } = require('../services/splitService');
+const {
+  splitEqually,
+  computeExpenseSplits,
+} = require('../services/splitService');
 const { calculateMemberBalances, calculateWhoPaysWhom } = require('../services/balanceService');
 const { assertValidPaise, formatPaise } = require('../utils/money');
 
@@ -135,6 +138,88 @@ describe('Balance Calculation & Who Pays Whom', () => {
     assert.equal(transfers[0].from.id, 'u3');
     assert.equal(transfers[0].to.id, 'u1');
     assert.equal(transfers[0].amountPaise, 30000);
+  });
+});
+
+describe('Unequal Split Modes (Exact, Percentage, Shares)', () => {
+  it('validates exact amount splits and enforces exact sum invariant', () => {
+    const res = computeExpenseSplits({
+      amountPaise: 90000,
+      participantIds: ['u1', 'u2', 'u3'],
+      splitType: 'exact',
+      exactAmounts: { u1: 20000, u2: 30000, u3: 40000 },
+    });
+    assert.equal(res.splitType, 'exact');
+    assert.deepEqual(res.splits, [
+      { user: 'u1', amount: 20000 },
+      { user: 'u2', amount: 30000 },
+      { user: 'u3', amount: 40000 },
+    ]);
+
+    assert.throws(
+      () =>
+        computeExpenseSplits({
+          amountPaise: 90000,
+          participantIds: ['u1', 'u2'],
+          splitType: 'exact',
+          exactAmounts: { u1: 40000, u2: 40000 },
+        }),
+      /add up/
+    );
+  });
+
+  it('splits by decimal percentages without losing or creating paise', () => {
+    const res = computeExpenseSplits({
+      amountPaise: 10000,
+      participantIds: ['u1', 'u2', 'u3'],
+      splitType: 'percentage',
+      percentages: { u1: '33.34', u2: '33.33', u3: '33.33' },
+    });
+    assert.equal(res.splitType, 'percentage');
+    assert.equal(res.splits.reduce((s, x) => s + x.amount, 0), 10000);
+    assert.deepEqual(res.splits, [
+      { user: 'u1', amount: 3334 },
+      { user: 'u2', amount: 3333 },
+      { user: 'u3', amount: 3333 },
+    ]);
+
+    assert.throws(
+      () =>
+        computeExpenseSplits({
+          amountPaise: 10000,
+          participantIds: ['u1', 'u2'],
+          splitType: 'percentage',
+          percentages: { u1: 50, u2: 40 },
+        }),
+      /100%/
+    );
+  });
+
+  it('splits proportionally by shares with deterministic remainder assignment', () => {
+    const res = computeExpenseSplits({
+      amountPaise: 10000,
+      participantIds: ['u1', 'u2', 'u3'],
+      splitType: 'shares',
+      shares: { u1: 2, u2: 1, u3: 1 },
+    });
+    assert.deepEqual(res.splits, [
+      { user: 'u1', amount: 5000 },
+      { user: 'u2', amount: 2500 },
+      { user: 'u3', amount: 2500 },
+    ]);
+
+    const odd = computeExpenseSplits({
+      amountPaise: 10000,
+      participantIds: ['u1', 'u2', 'u3'],
+      splitType: 'shares',
+      shares: { u1: 1, u2: 1, u3: 1 },
+    });
+    assert.equal(odd.splits.reduce((s, x) => s + x.amount, 0), 10000);
+    assert.deepEqual(odd.splits, [
+      { user: 'u1', amount: 3334 },
+      { user: 'u2', amount: 3333 },
+      { user: 'u3', amount: 3333 },
+    ]);
   });
 });
 

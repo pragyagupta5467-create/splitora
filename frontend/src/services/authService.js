@@ -46,3 +46,8 @@ export async function updateUserPreferences(preferences) {
   const { data } = await api.patch('/users/me/preferences', preferences);
   return data.user;
 }
+
+export async function updateUserProfile(profile) {
+  const { data } = await api.patch('/users/me/profile', profile);
+  return data.user;
+}

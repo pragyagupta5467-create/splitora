@@ -10,7 +10,19 @@ function formatTimestamp(isoString) {
   });
 }
 
-export default function ExpenseList({ expenses, settlements }) {
+const SPLIT_LABELS = {
+  equal: 'Equal',
+  exact: 'Exact',
+  percentage: 'Percentage',
+  shares: 'Shares',
+};
+
+export default function ExpenseList({
+  expenses,
+  settlements,
+  onEditExpense,
+  onDeleteExpense,
+}) {
   const hasExpenses = expenses.length > 0;
   const hasSettlements = settlements.length > 0;
 
@@ -36,13 +48,15 @@ export default function ExpenseList({ expenses, settlements }) {
             No expenses yet
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Click "+ Add Expense" to record the first shared bill in this group.
+            Click &quot;+ Add Expense&quot; to record the first shared bill in this group.
           </p>
         </div>
       ) : (
         <div className="mt-4 space-y-3">
           {expenses.map((expense) => {
             const catStyle = getCategoryStyle(expense.category);
+            const displayDate = expense.expenseDate || expense.createdAt;
+            const splitLabel = SPLIT_LABELS[expense.splitType || 'equal'] || 'Equal';
             return (
               <div
                 key={expense.id}
@@ -59,18 +73,52 @@ export default function ExpenseList({ expenses, settlements }) {
                       >
                         {expense.category || 'General'}
                       </span>
+                      {expense.splitType && expense.splitType !== 'equal' && (
+                        <span className="rounded-md border border-lavender-200 bg-lavender-50 px-2 py-0.5 text-[10px] font-medium text-lavender-700 dark:border-lavender-500/30 dark:bg-lavender-500/15 dark:text-lavender-300">
+                          {splitLabel} split
+                        </span>
+                      )}
+                      {expense.recurringExpenseId && (
+                        <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                          Recurring
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                       Paid by{' '}
                       <span className="font-medium text-slate-700 dark:text-slate-200">
                         {expense.paidBy.name}
                       </span>{' '}
-                      · {formatTimestamp(expense.createdAt)}
+                      · {formatTimestamp(displayDate)}
                     </p>
                   </div>
-                  <span className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
-                    {formatPaise(expense.amount)}
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
+                      {formatPaise(expense.amount)}
+                    </span>
+                    {(onEditExpense || onDeleteExpense) && (
+                      <div className="flex items-center gap-1.5">
+                        {onEditExpense && (
+                          <button
+                            type="button"
+                            onClick={() => onEditExpense(expense)}
+                            className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                          >
+                            Edit
+                          </button>
+                        )}
+                        {onDeleteExpense && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteExpense(expense)}
+                            className="rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800">

@@ -9,7 +9,7 @@ const PaymentRequest = require('../models/PaymentRequest');
 const Settlement = require('../models/Settlement');
 const AppError = require('../utils/appError');
 const { MAX_AMOUNT_PAISE, formatPaise } = require('../utils/money');
-const { splitEqually } = require('./splitService');
+const { computeExpenseSplits } = require('./splitService');
 const { calculateMemberBalances, calculateWhoPaysWhom } = require('./balanceService');
 const paymentService = require('./paymentService');
 
@@ -163,7 +163,7 @@ async function getGroupDetails(groupId, userId) {
     Expense.find({ group: group._id })
       .populate('paidBy', 'name email')
       .populate('splits.user', 'name email')
-      .sort({ createdAt: -1 }),
+      .sort({ expenseDate: -1, createdAt: -1 }),
     Settlement.find({ group: group._id })
       .populate('fromUser', 'name email')
       .populate('toUser', 'name email')
@@ -194,6 +194,10 @@ async function getGroupDetails(groupId, userId) {
       description: expense.description,
       category: expense.category || 'General',
       amount: expense.amount,
+      expenseDate: expense.expenseDate || expense.createdAt,
+      splitType: expense.splitType || 'equal',
+      splitMeta: expense.splitMeta || null,
+      recurringExpenseId: expense.recurringExpense ? expense.recurringExpense.toString() : null,
       paidBy: formatUserSummary(expense.paidBy),
       splits: expense.splits.map((s) => ({
         user: formatUserSummary(s.user),
@@ -215,16 +219,20 @@ async function getGroupDetails(groupId, userId) {
   };
 }
 
-async function addExpenseToGroup({
-  groupId,
-  userId,
-  description,
-  category,
-  amount,
-  paidBy,
-  participantIds,
-}) {
-  const group = await getAuthorizedGroup(groupId, userId);
+function validateAndComputeExpensePayload(group, payload) {
+  const {
+    description,
+    category,
+    amount,
+    paidBy,
+    participantIds,
+    splitType = 'equal',
+    exactAmounts,
+    percentages,
+    shares,
+    expenseDate,
+    date,
+  } = payload;
 
   const trimmedDescription = typeof description === 'string' ? description.trim() : '';
   if (!trimmedDescription) {
@@ -282,18 +290,78 @@ async function addExpenseToGroup({
     targetParticipantIds = uniqueParticipants;
   }
 
-  const splits = splitEqually(amount, targetParticipantIds);
+  const rawDate = expenseDate !== undefined ? expenseDate : date;
+  let resolvedDate = new Date();
+  if (rawDate !== undefined && rawDate !== null && rawDate !== '') {
+    const parsedDate = new Date(rawDate);
+    if (Number.isNaN(parsedDate.getTime())) {
+      throw new AppError('Please provide a valid expense date', 400);
+    }
+    resolvedDate = parsedDate;
+  }
 
-  const expense = await Expense.create({
-    group: group._id,
+  const computed = computeExpenseSplits({
+    amountPaise: amount,
+    participantIds: targetParticipantIds,
+    splitType,
+    exactAmounts,
+    percentages,
+    shares,
+  });
+
+  return {
     description: trimmedDescription,
     category: resolvedCategory,
     amount,
-    paidBy: paidByStr,
-    splits,
+    paidByStr,
+    expenseDate: resolvedDate,
+    targetParticipantIds,
+    splitType: computed.splitType,
+    splits: computed.splits,
+    splitMeta: computed.splitMeta,
+  };
+}
+
+function formatExpenseDto(populated) {
+  return {
+    id: populated._id.toString(),
+    description: populated.description,
+    category: populated.category || 'General',
+    amount: populated.amount,
+    expenseDate: populated.expenseDate || populated.createdAt,
+    splitType: populated.splitType || 'equal',
+    splitMeta: populated.splitMeta || null,
+    recurringExpenseId: populated.recurringExpense ? populated.recurringExpense.toString() : null,
+    paidBy: formatUserSummary(populated.paidBy),
+    splits: populated.splits.map((s) => ({
+      user: formatUserSummary(s.user),
+      amount: s.amount,
+    })),
+    createdAt: populated.createdAt,
+  };
+}
+
+async function createPersistedExpenseForGroup({
+  group,
+  validated,
+  recurringExpenseId = null,
+  scheduledFor = null,
+}) {
+  const expense = await Expense.create({
+    group: group._id,
+    description: validated.description,
+    category: validated.category,
+    amount: validated.amount,
+    paidBy: validated.paidByStr,
+    expenseDate: validated.expenseDate,
+    splitType: validated.splitType,
+    splits: validated.splits,
+    splitMeta: validated.splitMeta,
+    recurringExpense: recurringExpenseId,
+    scheduledFor,
   });
 
-  const paidByUser = await User.findById(paidByStr).select('name email upiDetails');
+  const paidByUser = await User.findById(validated.paidByStr).select('name email upiDetails');
   const createdRequests = await paymentService.createSharesAndPaymentRequestsForExpense({
     group,
     expense,
@@ -312,20 +380,154 @@ async function addExpenseToGroup({
     : [];
 
   return {
-    expense: {
-      id: populated._id.toString(),
-      description: populated.description,
-      category: populated.category || 'General',
-      amount: populated.amount,
-      paidBy: formatUserSummary(populated.paidBy),
-      splits: populated.splits.map((s) => ({
-        user: formatUserSummary(s.user),
-        amount: s.amount,
-      })),
-      createdAt: populated.createdAt,
-    },
+    expense: formatExpenseDto(populated),
     paymentRequests: populatedRequests.map(paymentService.formatPaymentRequest),
   };
+}
+
+async function addExpenseToGroup({ groupId, userId, ...payload }) {
+  const group = await getAuthorizedGroup(groupId, userId);
+  const validated = validateAndComputeExpensePayload(group, payload);
+  return createPersistedExpenseForGroup({ group, validated });
+}
+
+async function updateExpenseInGroup({ groupId, expenseId, userId, ...payload }) {
+  const group = await getAuthorizedGroup(groupId, userId);
+  ensureValidObjectId(expenseId, 'expense ID');
+
+  const existingExpense = await Expense.findOne({ _id: expenseId, group: group._id });
+  if (!existingExpense) {
+    throw new AppError('Expense not found in this group', 404);
+  }
+
+  const validated = validateAndComputeExpensePayload(group, {
+    ...payload,
+    expenseDate:
+      payload.expenseDate !== undefined || payload.date !== undefined
+        ? payload.expenseDate ?? payload.date
+        : existingExpense.expenseDate || existingExpense.createdAt,
+  });
+
+  await paymentService.cleanupExpensePaymentRecords(existingExpense._id, 'edit');
+
+  existingExpense.description = validated.description;
+  existingExpense.category = validated.category;
+  existingExpense.amount = validated.amount;
+  existingExpense.paidBy = validated.paidByStr;
+  existingExpense.expenseDate = validated.expenseDate;
+  existingExpense.splitType = validated.splitType;
+  existingExpense.splits = validated.splits;
+  existingExpense.splitMeta = validated.splitMeta;
+  await existingExpense.save();
+
+  const paidByUser = await User.findById(validated.paidByStr).select('name email upiDetails');
+  const createdRequests = await paymentService.createSharesAndPaymentRequestsForExpense({
+    group,
+    expense: existingExpense,
+    paidByUser,
+  });
+
+  const populated = await Expense.findById(existingExpense._id)
+    .populate('paidBy', 'name email')
+    .populate('splits.user', 'name email');
+
+  const populatedRequests = createdRequests.length
+    ? await PaymentRequest.find({ _id: { $in: createdRequests.map((r) => r._id) } })
+        .populate('group', 'name')
+        .populate('fromUser', 'name email upiDetails')
+        .populate('toUser', 'name email upiDetails')
+    : [];
+
+  return {
+    expense: formatExpenseDto(populated),
+    paymentRequests: populatedRequests.map(paymentService.formatPaymentRequest),
+  };
+}
+
+async function deleteExpenseFromGroup({ groupId, expenseId, userId }) {
+  const group = await getAuthorizedGroup(groupId, userId);
+  ensureValidObjectId(expenseId, 'expense ID');
+
+  const existingExpense = await Expense.findOne({ _id: expenseId, group: group._id });
+  if (!existingExpense) {
+    throw new AppError('Expense not found in this group', 404);
+  }
+
+  await paymentService.cleanupExpensePaymentRecords(existingExpense._id, 'delete');
+  await Expense.deleteOne({ _id: existingExpense._id });
+
+  return { deletedExpenseId: existingExpense._id.toString() };
+}
+
+async function addMemberToGroup({ groupId, userId, memberId }) {
+  const group = await getAuthorizedGroup(groupId, userId);
+  ensureValidObjectId(memberId, 'member user ID');
+
+  const memberStr = memberId.toString();
+  if (group.members.some((m) => m._id.toString() === memberStr)) {
+    throw new AppError('User is already a member of this group', 400);
+  }
+
+  const candidateUser = await User.findById(memberStr).select('_id name email');
+  if (!candidateUser) {
+    throw new AppError('Selected user does not exist', 404);
+  }
+
+  const updated = await Group.findByIdAndUpdate(
+    group._id,
+    { $addToSet: { members: candidateUser._id } },
+    { new: true }
+  )
+    .populate('members', 'name email')
+    .populate('createdBy', 'name email');
+
+  return formatGroupSummary(updated, 0, 0, 0);
+}
+
+async function removeMemberFromGroup({ groupId, userId, memberId }) {
+  const group = await getAuthorizedGroup(groupId, userId);
+  ensureValidObjectId(memberId, 'member user ID');
+
+  if (group.createdBy._id.toString() !== userId) {
+    throw new AppError('Only the group creator can remove members', 403);
+  }
+
+  const memberStr = memberId.toString();
+  if (memberStr === group.createdBy._id.toString()) {
+    throw new AppError('Group creator cannot be removed from the group', 400);
+  }
+
+  if (!group.members.some((m) => m._id.toString() === memberStr)) {
+    throw new AppError('User is not a member of this group', 404);
+  }
+
+  if (group.members.length <= 2) {
+    throw new AppError('A group must keep at least 2 members', 400);
+  }
+
+  const [expenses, settlements] = await Promise.all([
+    Expense.find({ group: group._id }).select('amount paidBy splits'),
+    Settlement.find({ group: group._id }).select('fromUser toUser amount'),
+  ]);
+
+  const balances = calculateMemberBalances(group.members, expenses, settlements);
+  const memberBalance = balances.find((b) => b.user.id === memberStr);
+  if (memberBalance && memberBalance.balancePaise !== 0) {
+    throw new AppError(
+      'Member has an unsettled balance and must settle up before leaving the group',
+      400
+    );
+  }
+
+  const updated = await Group.findByIdAndUpdate(
+    group._id,
+    { $pull: { members: memberStr } },
+    { new: true }
+  )
+    .populate('members', 'name email')
+    .populate('createdBy', 'name email');
+
+  return formatGroupSummary(updated, expenses.length, 0, 0);
 }
 
 async function recordSettlement({ groupId, userId, fromUser, toUser, amount, note, paymentRequestId }) {
@@ -423,14 +625,14 @@ async function exportGroupExpensesCsv(groupId, userId) {
   const expenses = await Expense.find({ group: group._id })
     .populate('paidBy', 'name email')
     .populate('splits.user', 'name email')
-    .sort({ createdAt: -1 });
+    .sort({ expenseDate: -1, createdAt: -1 });
 
-  const header = ['Date', 'Description', 'Category', 'Paid By', 'Amount (INR)', 'Split Breakdown']
+  const header = ['Date', 'Description', 'Category', 'Paid By', 'Amount (INR)', 'Split Breakdown', 'Split Method']
     .map(escapeCsvCell)
     .join(',');
 
   const rows = expenses.map((exp) => {
-    const dateStr = new Date(exp.createdAt).toISOString().split('T')[0];
+    const dateStr = new Date(exp.expenseDate || exp.createdAt).toISOString().split('T')[0];
     const amountDecimal = `${Math.floor(exp.amount / 100)}.${String(exp.amount % 100).padStart(2, '0')}`;
     const splitSummary = exp.splits
       .map((s) => `${s.user.name}: ${formatPaise(s.amount)}`)
@@ -443,6 +645,7 @@ async function exportGroupExpensesCsv(groupId, userId) {
       exp.paidBy.name,
       amountDecimal,
       splitSummary,
+      exp.splitType || 'equal',
     ]
       .map(escapeCsvCell)
       .join(',');
@@ -459,11 +662,55 @@ async function exportGroupExpensesCsv(groupId, userId) {
   };
 }
 
+async function updateGroupDetails({ groupId, userId, name, icon }) {
+  const group = await getAuthorizedGroup(groupId, userId);
+  if (group.createdBy._id.toString() !== userId) {
+    throw new AppError('Only the group creator can edit group settings', 403);
+  }
+
+  let updated = false;
+  if (name !== undefined) {
+    const trimmedName = typeof name === 'string' ? name.trim() : '';
+    if (!trimmedName || trimmedName.length > 80) {
+      throw new AppError('Group name must be between 1 and 80 characters', 400);
+    }
+    group.name = trimmedName;
+    updated = true;
+  }
+
+  if (icon !== undefined) {
+    if (typeof icon !== 'string' || !GROUP_ICONS.includes(icon)) {
+      throw new AppError(`Group icon must be one of: ${GROUP_ICONS.join(', ')}`, 400);
+    }
+    group.icon = icon;
+    updated = true;
+  }
+
+  if (!updated) {
+    throw new AppError('Provide a group name or icon to update', 400);
+  }
+
+  await group.save();
+  const populated = await Group.findById(group._id)
+    .populate('members', 'name email')
+    .populate('createdBy', 'name email');
+
+  return formatGroupSummary(populated, 0, 0, 0);
+}
+
 module.exports = {
+  getAuthorizedGroup,
+  validateAndComputeExpensePayload,
+  createPersistedExpenseForGroup,
   createGroup,
+  updateGroupDetails,
   getGroupsForUser,
   getGroupDetails,
   addExpenseToGroup,
+  updateExpenseInGroup,
+  deleteExpenseFromGroup,
+  addMemberToGroup,
+  removeMemberFromGroup,
   recordSettlement,
   exportGroupExpensesCsv,
 };

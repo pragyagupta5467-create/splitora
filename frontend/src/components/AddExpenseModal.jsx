@@ -2,13 +2,26 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { EXPENSE_CATEGORIES } from '../utils/categories';
 import {
   formatPaise,
+  paiseToDecimalString,
   parseRupeesToPaise,
   previewEqualSplit,
+  previewExactSplit,
+  previewPercentageSplit,
+  previewSharesSplit,
 } from '../utils/money';
+import { createRecurringExpense } from '../services/recurringService';
 import AlertBanner from './AlertBanner';
 import PaymentStatusBadge from './PaymentStatusBadge';
 import Spinner from './Spinner';
 import UserAvatar from './UserAvatar';
+
+function toDateInputValue(rawDate) {
+  const d = rawDate ? new Date(rawDate) : new Date();
+  if (Number.isNaN(d.getTime())) {
+    return new Date().toISOString().split('T')[0];
+  }
+  return d.toISOString().split('T')[0];
+}
 
 export default function AddExpenseModal({
   isOpen,
@@ -16,7 +29,10 @@ export default function AddExpenseModal({
   groups = [],
   fixedGroup = null,
   currentUserId,
+  editingExpense = null,
   onSaveExpense,
+  onUpdateExpense,
+  onRecurringCreated,
   onPayRequest,
 }) {
   const availableGroups = useMemo(
@@ -27,13 +43,25 @@ export default function AddExpenseModal({
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('Food & Dining');
+  const [expenseDate, setExpenseDate] = useState(() => toDateInputValue());
   const [amountInput, setAmountInput] = useState('');
   const [paidBy, setPaidBy] = useState('');
+  const [splitType, setSplitType] = useState('equal');
   const [participantIds, setParticipantIds] = useState([]);
+  const [exactInputs, setExactInputs] = useState({});
+  const [percentageInputs, setPercentageInputs] = useState({});
+  const [shareInputs, setShareInputs] = useState({});
+
+  // Optional recurring schedule when creating an expense
+  const [isRecurring, setIsRecurring] = useState(false);
+  const [frequency, setFrequency] = useState('monthly');
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [savedResult, setSavedResult] = useState(null);
   const submitLockRef = useRef(false);
+
+  const isEditMode = Boolean(editingExpense);
 
   const activeGroup = useMemo(
     () => availableGroups.find((g) => g.id === selectedGroupId) || availableGroups[0] || null,
@@ -45,25 +73,112 @@ export default function AddExpenseModal({
     if (!isOpen) return;
     setError('');
     setSavedResult(null);
-    setDescription('');
-    setCategory('Food & Dining');
-    setAmountInput('');
+    setIsRecurring(false);
+    setFrequency('monthly');
     submitLockRef.current = false;
 
     const initialGroup = fixedGroup || availableGroups[0] || null;
+    const grpMembers = initialGroup?.members || [];
+
+    if (editingExpense) {
+      setSelectedGroupId(initialGroup?.id || '');
+      setDescription(editingExpense.description || '');
+      setCategory(editingExpense.category || 'Food & Dining');
+      setExpenseDate(toDateInputValue(editingExpense.expenseDate || editingExpense.createdAt));
+      setAmountInput(paiseToDecimalString(editingExpense.amount));
+      setPaidBy(editingExpense.paidBy?.id || currentUserId || grpMembers[0]?.id || '');
+
+      const mode = editingExpense.splitType || 'equal';
+      setSplitType(mode);
+
+      const activeParticipantIds = (editingExpense.splits || []).map((s) => s.user?.id).filter(Boolean);
+      setParticipantIds(
+        activeParticipantIds.length >= 2 ? activeParticipantIds : grpMembers.map((m) => m.id)
+      );
+
+      const nextExact = {};
+      const nextPercent = {};
+      const nextShares = {};
+      for (const s of editingExpense.splits || []) {
+        const uid = s.user?.id;
+        if (!uid) continue;
+        nextExact[uid] = paiseToDecimalString(s.amount);
+        if (editingExpense.splitMeta?.percentages?.[uid] !== undefined) {
+          nextPercent[uid] = String(editingExpense.splitMeta.percentages[uid]);
+        }
+        if (editingExpense.splitMeta?.shares?.[uid] !== undefined) {
+          nextShares[uid] = String(editingExpense.splitMeta.shares[uid]);
+        }
+      }
+      setExactInputs(nextExact);
+      setPercentageInputs(nextPercent);
+      setShareInputs(nextShares);
+      return;
+    }
+
+    setDescription('');
+    setCategory('Food & Dining');
+    setExpenseDate(toDateInputValue());
+    setAmountInput('');
+    setSplitType('equal');
+    setExactInputs({});
+    setPercentageInputs({});
+    setShareInputs({});
+
     if (initialGroup) {
       setSelectedGroupId(initialGroup.id);
-      const grpMembers = initialGroup.members || [];
       const defaultPayer =
         grpMembers.find((m) => m.id === currentUserId)?.id || grpMembers[0]?.id || '';
       setPaidBy(defaultPayer);
       setParticipantIds(grpMembers.map((m) => m.id));
+      const initialShares = {};
+      for (const m of grpMembers) {
+        initialShares[m.id] = '1';
+      }
+      setShareInputs(initialShares);
     } else {
       setSelectedGroupId('');
       setPaidBy('');
       setParticipantIds([]);
     }
-  }, [isOpen, fixedGroup, availableGroups, currentUserId]);
+  }, [isOpen, fixedGroup, availableGroups, currentUserId, editingExpense]);
+
+  function seedDefaultSplitInputs(nextMembers, nextType, paise) {
+    if (nextMembers.length === 0) return;
+    if (nextType === 'shares') {
+      setShareInputs((prev) => {
+        const next = { ...prev };
+        for (const m of nextMembers) {
+          if (next[m.id] === undefined || next[m.id] === '') next[m.id] = '1';
+        }
+        return next;
+      });
+    } else if (nextType === 'percentage') {
+      setPercentageInputs((prev) => {
+        const hasExisting = nextMembers.some((m) => prev[m.id] !== undefined && prev[m.id] !== '');
+        if (hasExisting) return prev;
+        const baseBps = Math.floor(10000 / nextMembers.length);
+        const remBps = 10000 % nextMembers.length;
+        const next = {};
+        nextMembers.forEach((m, idx) => {
+          const bps = idx < remBps ? baseBps + 1 : baseBps;
+          next[m.id] = (bps / 100).toString();
+        });
+        return next;
+      });
+    } else if (nextType === 'exact' && paise) {
+      setExactInputs((prev) => {
+        const hasExisting = nextMembers.some((m) => prev[m.id] !== undefined && prev[m.id] !== '');
+        if (hasExisting) return prev;
+        const equalArr = previewEqualSplit(paise, nextMembers.length);
+        const next = {};
+        nextMembers.forEach((m, idx) => {
+          next[m.id] = paiseToDecimalString(equalArr[idx]);
+        });
+        return next;
+      });
+    }
+  }
 
   function handleGroupChange(newGroupId) {
     setSelectedGroupId(newGroupId);
@@ -73,7 +188,20 @@ export default function AddExpenseModal({
       grpMembers.find((m) => m.id === currentUserId)?.id || grpMembers[0]?.id || '';
     setPaidBy(defaultPayer);
     setParticipantIds(grpMembers.map((m) => m.id));
+    setExactInputs({});
+    setPercentageInputs({});
+    const nextShares = {};
+    for (const m of grpMembers) nextShares[m.id] = '1';
+    setShareInputs(nextShares);
     setError('');
+  }
+
+  function handleSplitTypeChange(nextType) {
+    setSplitType(nextType);
+    setError('');
+    const ordered = members.filter((m) => participantIds.includes(m.id));
+    const parsed = amountInput.trim() ? parseRupeesToPaise(amountInput) : null;
+    seedDefaultSplitInputs(ordered, nextType, parsed?.paise || null);
   }
 
   function toggleParticipant(memberId) {
@@ -88,18 +216,74 @@ export default function AddExpenseModal({
 
   if (!isOpen) return null;
 
-  // Preserve member order from group for exact preview matching backend splitEqually
+  // Preserve member order from group for deterministic preview matching backend
   const orderedParticipants = members.filter((m) => participantIds.includes(m.id));
   const parsedPreview = amountInput.trim() ? parseRupeesToPaise(amountInput) : null;
-  const splitPreview =
-    parsedPreview?.paise && orderedParticipants.length >= 2
-      ? previewEqualSplit(parsedPreview.paise, orderedParticipants.length)
-      : [];
+
+  let splitPreview = [];
+  let previewWarning = null;
+  if (parsedPreview?.paise && orderedParticipants.length >= 2) {
+    if (splitType === 'equal') {
+      splitPreview = previewEqualSplit(parsedPreview.paise, orderedParticipants.length);
+    } else if (splitType === 'exact') {
+      const res = previewExactSplit(parsedPreview.paise, orderedParticipants, exactInputs);
+      splitPreview = res.amounts;
+      previewWarning = res.error;
+    } else if (splitType === 'percentage') {
+      const res = previewPercentageSplit(
+        parsedPreview.paise,
+        orderedParticipants,
+        percentageInputs
+      );
+      splitPreview = res.amounts;
+      previewWarning = res.error;
+    } else if (splitType === 'shares') {
+      const res = previewSharesSplit(parsedPreview.paise, orderedParticipants, shareInputs);
+      splitPreview = res.amounts;
+      previewWarning = res.error;
+    }
+  }
+
   const remainderCount =
-    parsedPreview?.paise && orderedParticipants.length >= 2
+    splitType === 'equal' && parsedPreview?.paise && orderedParticipants.length >= 2
       ? parsedPreview.paise % orderedParticipants.length
       : 0;
   const payerObj = members.find((m) => m.id === paidBy);
+
+  function buildSplitPayload(paise) {
+    const ids = orderedParticipants.map((m) => m.id);
+    if (splitType === 'equal') {
+      return { splitType: 'equal', participantIds: ids };
+    }
+    if (splitType === 'exact') {
+      const { error: exactErr } = previewExactSplit(paise, orderedParticipants, exactInputs);
+      if (exactErr) throw new Error(exactErr);
+      const exactAmounts = {};
+      for (const m of orderedParticipants) {
+        const parsed = parseRupeesToPaise(exactInputs[m.id] ?? '0', { minPaise: 0 });
+        if (parsed.error) throw new Error(parsed.error);
+        exactAmounts[m.id] = parsed.paise;
+      }
+      return { splitType: 'exact', participantIds: ids, exactAmounts };
+    }
+    if (splitType === 'percentage') {
+      const { error: pctErr } = previewPercentageSplit(paise, orderedParticipants, percentageInputs);
+      if (pctErr) throw new Error(pctErr);
+      const percentages = {};
+      for (const m of orderedParticipants) {
+        percentages[m.id] = percentageInputs[m.id] ?? '0';
+      }
+      return { splitType: 'percentage', participantIds: ids, percentages };
+    }
+
+    const { error: shareErr } = previewSharesSplit(paise, orderedParticipants, shareInputs);
+    if (shareErr) throw new Error(shareErr);
+    const shares = {};
+    for (const m of orderedParticipants) {
+      shares[m.id] = shareInputs[m.id] ?? '1';
+    }
+    return { splitType: 'shares', participantIds: ids, shares };
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -133,16 +317,47 @@ export default function AddExpenseModal({
       return;
     }
 
+    let splitPayload;
+    try {
+      splitPayload = buildSplitPayload(paise);
+    } catch (validationErr) {
+      setError(validationErr.message);
+      return;
+    }
+
     submitLockRef.current = true;
     setSubmitting(true);
     try {
-      const result = await onSaveExpense(activeGroup.id, {
+      const payload = {
         description: trimmedDesc,
         category,
         amount: paise,
         paidBy,
-        participantIds: orderedParticipants.map((m) => m.id),
-      });
+        expenseDate,
+        ...splitPayload,
+      };
+
+      if (isEditMode && onUpdateExpense) {
+        await onUpdateExpense(activeGroup.id, editingExpense.id, payload);
+        onClose();
+        return;
+      }
+
+      if (isRecurring) {
+        const createdRule = await createRecurringExpense({
+          groupId: activeGroup.id,
+          ...payload,
+          frequency,
+          startDate: expenseDate,
+        });
+        if (onRecurringCreated) {
+          await onRecurringCreated(createdRule);
+        }
+        onClose();
+        return;
+      }
+
+      const result = await onSaveExpense(activeGroup.id, payload);
       setSavedResult(result);
     } catch (err) {
       setError(err.message || 'Failed to save expense.');
@@ -173,12 +388,16 @@ export default function AddExpenseModal({
               id="add-expense-title"
               className="text-lg font-semibold text-slate-900 dark:text-white"
             >
-              {savedResult ? 'Expense Saved & Split' : 'Add Expense'}
+              {savedResult
+                ? 'Expense Saved & Split'
+                : isEditMode
+                  ? 'Edit Expense'
+                  : 'Add Expense'}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               {savedResult
                 ? 'Balances updated and payment requests generated in MongoDB.'
-                : 'Enter an expense, pick participating members, and preview exact paise splits.'}
+                : 'Enter an expense, pick split method, and preview exact paise shares.'}
             </p>
           </div>
           <button
@@ -201,8 +420,8 @@ export default function AddExpenseModal({
                     {savedResult.expense.description}
                   </p>
                   <p className="mt-0.5 text-xs text-emerald-700 dark:text-emerald-300">
-                    Paid by {savedResult.expense.paidBy?.name} · Split among{' '}
-                    {savedResult.expense.splits?.length} members
+                    Paid by {savedResult.expense.paidBy?.name} · Split ({savedResult.expense.splitType})
+                    among {savedResult.expense.splits?.length} members
                   </p>
                 </div>
                 <span className="text-lg font-bold text-emerald-800 tabular-nums dark:text-emerald-200">
@@ -313,7 +532,7 @@ export default function AddExpenseModal({
                   id="modal-expense-group"
                   value={activeGroup?.id || ''}
                   onChange={(e) => handleGroupChange(e.target.value)}
-                  disabled={Boolean(fixedGroup) || submitting}
+                  disabled={Boolean(fixedGroup) || isEditMode || submitting}
                   className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-lavender-500 focus:outline-none disabled:bg-slate-100 dark:border-slate-700 dark:bg-navy-950 dark:text-white dark:disabled:bg-slate-800"
                 >
                   {availableGroups.map((grp) => (
@@ -325,35 +544,63 @@ export default function AddExpenseModal({
               </div>
 
               <div>
-                <span className="block text-sm font-medium text-slate-700 dark:text-slate-200">
+                <label
+                  htmlFor="modal-expense-split-type"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-200"
+                >
                   Split Method
-                </span>
-                <div className="mt-1.5 flex items-center justify-between rounded-xl border border-lavender-200 bg-lavender-50/70 px-3.5 py-2.5 text-sm font-medium text-lavender-900 dark:border-lavender-500/30 dark:bg-lavender-500/10 dark:text-lavender-200">
-                  <span>Equal Split</span>
-                  <span className="rounded bg-lavender-200/70 px-1.5 py-0.5 text-[10px] font-semibold uppercase dark:bg-lavender-500/30">
-                    Exact Paise
-                  </span>
-                </div>
+                </label>
+                <select
+                  id="modal-expense-split-type"
+                  value={splitType}
+                  onChange={(e) => handleSplitTypeChange(e.target.value)}
+                  disabled={submitting}
+                  className="mt-1.5 w-full rounded-xl border border-lavender-200 bg-lavender-50/70 px-3 py-2.5 text-sm font-medium text-lavender-950 focus:border-lavender-500 focus:outline-none dark:border-lavender-500/30 dark:bg-lavender-500/10 dark:text-lavender-100"
+                >
+                  <option value="equal">Equal Split</option>
+                  <option value="exact">Exact Amounts (₹)</option>
+                  <option value="percentage">Percentage (%)</option>
+                  <option value="shares">By Shares (weights)</option>
+                </select>
               </div>
             </div>
 
-            <div>
-              <label
-                htmlFor="modal-expense-desc"
-                className="block text-sm font-medium text-slate-700 dark:text-slate-200"
-              >
-                Expense Description
-              </label>
-              <input
-                id="modal-expense-desc"
-                type="text"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="e.g. Dinner at Bistro, Airport cab"
-                maxLength={160}
-                disabled={submitting}
-                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-lavender-500 focus:outline-none focus:ring-2 focus:ring-lavender-500/20 disabled:bg-slate-100 dark:border-slate-700 dark:bg-navy-950 dark:text-white"
-              />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="modal-expense-desc"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-200"
+                >
+                  Expense Title / Description
+                </label>
+                <input
+                  id="modal-expense-desc"
+                  type="text"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="e.g. Dinner at Bistro, Airport cab"
+                  maxLength={160}
+                  disabled={submitting}
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-lavender-500 focus:outline-none focus:ring-2 focus:ring-lavender-500/20 disabled:bg-slate-100 dark:border-slate-700 dark:bg-navy-950 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="modal-expense-date"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-200"
+                >
+                  Date
+                </label>
+                <input
+                  id="modal-expense-date"
+                  type="date"
+                  value={expenseDate}
+                  onChange={(e) => setExpenseDate(e.target.value)}
+                  disabled={submitting}
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-lavender-500 focus:outline-none dark:border-slate-700 dark:bg-navy-950 dark:text-white"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -447,39 +694,116 @@ export default function AddExpenseModal({
                 {members.map((member) => {
                   const checked = participantIds.includes(member.id);
                   return (
-                    <label
+                    <div
                       key={member.id}
-                      className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 transition ${
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition ${
                         checked
                           ? 'border-lavender-500 bg-lavender-50/50 dark:border-lavender-400 dark:bg-lavender-500/10'
                           : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-navy-950/60'
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-2">
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleParticipant(member.id)}
+                          disabled={submitting}
+                          className="h-4 w-4 rounded border-slate-300 text-lavender-600 focus:ring-lavender-500"
+                        />
                         <UserAvatar name={member.name} size="sm" />
                         <span className="truncate text-xs font-medium text-slate-800 dark:text-slate-200">
                           {member.name}
                           {member.id === currentUserId ? ' (You)' : ''}
                         </span>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleParticipant(member.id)}
-                        disabled={submitting}
-                        className="h-4 w-4 rounded border-slate-300 text-lavender-600 focus:ring-lavender-500"
-                      />
-                    </label>
+                      </label>
+
+                      {checked && splitType === 'exact' && (
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={exactInputs[member.id] ?? ''}
+                          onChange={(e) =>
+                            setExactInputs((p) => ({ ...p, [member.id]: e.target.value }))
+                          }
+                          placeholder="₹0.00"
+                          aria-label={`Exact amount for ${member.name}`}
+                          className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right text-xs text-slate-900 tabular-nums focus:border-lavender-500 focus:outline-none dark:border-slate-700 dark:bg-navy-900 dark:text-white"
+                        />
+                      )}
+
+                      {checked && splitType === 'percentage' && (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={percentageInputs[member.id] ?? ''}
+                            onChange={(e) =>
+                              setPercentageInputs((p) => ({ ...p, [member.id]: e.target.value }))
+                            }
+                            placeholder="0"
+                            aria-label={`Percentage for ${member.name}`}
+                            className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right text-xs text-slate-900 tabular-nums focus:border-lavender-500 focus:outline-none dark:border-slate-700 dark:bg-navy-900 dark:text-white"
+                          />
+                          <span className="text-[11px] text-slate-400">%</span>
+                        </div>
+                      )}
+
+                      {checked && splitType === 'shares' && (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={shareInputs[member.id] ?? '1'}
+                            onChange={(e) =>
+                              setShareInputs((p) => ({ ...p, [member.id]: e.target.value }))
+                            }
+                            placeholder="1"
+                            aria-label={`Shares for ${member.name}`}
+                            className="w-14 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right text-xs text-slate-900 tabular-nums focus:border-lavender-500 focus:outline-none dark:border-slate-700 dark:bg-navy-900 dark:text-white"
+                          />
+                          <span className="text-[10px] text-slate-400">sh</span>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
             </div>
 
+            {!isEditMode && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-navy-950/60">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={isRecurring}
+                    onChange={(e) => setIsRecurring(e.target.checked)}
+                    disabled={submitting}
+                    className="h-4 w-4 rounded border-slate-300 text-lavender-600 focus:ring-lavender-500"
+                  />
+                  <span>Schedule as recurring expense (rent, bills, subscriptions)</span>
+                </label>
+
+                {isRecurring && (
+                  <select
+                    value={frequency}
+                    onChange={(e) => setFrequency(e.target.value)}
+                    disabled={submitting}
+                    aria-label="Recurrence frequency"
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-navy-900 dark:text-slate-200"
+                  >
+                    <option value="daily">Daily</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="monthly">Monthly</option>
+                  </select>
+                )}
+              </div>
+            )}
+
             {/* Live Split Preview & Breakdown */}
             <div className="rounded-xl border border-lavender-200 bg-lavender-50/60 p-4 dark:border-lavender-500/30 dark:bg-lavender-500/10">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-lavender-950 dark:text-lavender-100">
-                  Live Split Preview
+                  Live Split Preview ({splitType})
                 </p>
                 {remainderCount > 0 && (
                   <span className="rounded-md bg-lavender-200/70 px-2 py-0.5 text-[10px] font-semibold text-lavender-800 dark:bg-lavender-500/30 dark:text-lavender-200">
@@ -488,10 +812,14 @@ export default function AddExpenseModal({
                 )}
               </div>
 
-              {splitPreview.length === 0 ? (
+              {previewWarning ? (
+                <p className="mt-2 text-xs font-medium text-rose-600 dark:text-rose-400">
+                  {previewWarning}
+                </p>
+              ) : splitPreview.length === 0 ? (
                 <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                   {orderedParticipants.length < 2
-                    ? 'Select at least 2 participating members to calculate equal shares.'
+                    ? 'Select at least 2 participating members to calculate shares.'
                     : 'Enter a valid amount (₹1.00 – ₹1,00,000.00) to preview exact shares.'}
                 </p>
               ) : (
@@ -527,7 +855,7 @@ export default function AddExpenseModal({
                         >
                           <span className="font-medium text-slate-700 dark:text-slate-200">
                             {member.name}
-                            {idx < remainderCount && (
+                            {splitType === 'equal' && idx < remainderCount && (
                               <span className="ml-1 text-[10px] text-lavender-600 dark:text-lavender-300">
                                 (+1p)
                               </span>
@@ -566,11 +894,19 @@ export default function AddExpenseModal({
               </button>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || Boolean(previewWarning)}
                 className="inline-flex items-center gap-2 rounded-xl bg-navy-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-lavender-500 dark:hover:bg-lavender-600"
               >
                 {submitting && <Spinner size="sm" className="border-white/40 border-t-white" />}
-                <span>{submitting ? 'Saving Expense...' : 'Save Expense'}</span>
+                <span>
+                  {submitting
+                    ? 'Saving...'
+                    : isEditMode
+                      ? 'Save Changes'
+                      : isRecurring
+                        ? 'Save Recurring Expense'
+                        : 'Save Expense'}
+                </span>
               </button>
             </div>
           </form>

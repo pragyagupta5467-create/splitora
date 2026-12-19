@@ -7,7 +7,13 @@ function resolveApiBaseUrl() {
   if (!configured) {
     return DEFAULT_API_BASE_URL;
   }
-  return configured.replace(/\/+$/, '');
+  const withoutTrailingSlash = configured.replace(/\/+$/, '');
+  // Backend routes already mount at both `/` and `/api`, so strip trailing `/api` on full URLs
+  // to prevent double `/api/api` or trailing slash mismatches.
+  if (/^https?:\/\//i.test(withoutTrailingSlash)) {
+    return withoutTrailingSlash.replace(/(\/api)+$/i, '');
+  }
+  return withoutTrailingSlash;
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();

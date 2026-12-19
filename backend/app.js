@@ -29,36 +29,67 @@ function normalizeOrigin(origin) {
     .replace(/\/+$/, '');
 }
 
-const allowedOrigins = env.clientOrigin
+const allowedOriginEntries = env.clientOrigin
   .split(',')
   .map(normalizeOrigin)
   .filter(Boolean);
+
+function wildcardToRegex(pattern) {
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]+');
+  return new RegExp(`^${escaped}$`, 'i');
+}
 
 function isLocalDevOrigin(origin) {
   return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(origin);
 }
 
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin) {
-        return callback(null, true);
+function isVercelOrigin(origin) {
+  return /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin);
+}
+
+function isOriginAllowed(origin) {
+  const normalized = normalizeOrigin(origin);
+  if (!normalized) return true;
+
+  for (const entry of allowedOriginEntries) {
+    if (entry.includes('*')) {
+      if (wildcardToRegex(entry).test(normalized)) {
+        return true;
       }
-      const normalized = normalizeOrigin(origin);
-      if (
-        allowedOrigins.includes(normalized) ||
-        (env.nodeEnv !== 'production' && isLocalDevOrigin(normalized))
-      ) {
-        return callback(null, true);
-      }
-      if (env.nodeEnv !== 'test') {
-        console.warn(`[CORS] Blocked request from origin: ${origin}`);
-      }
-      return callback(new AppError(`CORS origin not allowed: ${origin}`, 403));
-    },
-    credentials: true,
-  })
-);
+    } else if (entry === normalized) {
+      return true;
+    }
+  }
+
+  if (process.env.ALLOW_LOCAL_ORIGIN !== 'false' && isLocalDevOrigin(normalized)) {
+    return true;
+  }
+
+  if (process.env.STRICT_CORS !== 'true' && isVercelOrigin(normalized)) {
+    return true;
+  }
+
+  return false;
+}
+
+const corsOptions = {
+  origin(origin, callback) {
+    if (!origin || isOriginAllowed(origin)) {
+      return callback(null, true);
+    }
+    if (env.nodeEnv !== 'test') {
+      console.warn(`[CORS] Blocked request from origin: ${origin}`);
+    }
+    return callback(new AppError(`CORS origin not allowed: ${origin}`, 403));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+  optionsSuccessStatus: 204,
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 // Raw body parser exclusively for cryptographic webhook signature verification
 app.post(
@@ -75,7 +106,10 @@ app.post(
 app.use(express.json({ limit: '100kb' }));
 app.use(sanitizeInputs);
 
-function healthHandler(req, res) {
+async function healthHandler(req, res) {
+  if (process.env.NODE_ENV !== 'test' && mongoose.connection.readyState !== 1) {
+    await ensureDbConnection().catch(() => {});
+  }
   res.json({
     status: 'ok',
     service: 'splitora-backend',

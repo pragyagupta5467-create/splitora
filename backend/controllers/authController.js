@@ -79,12 +79,22 @@ function signRefreshToken(user, jti) {
   );
 }
 
-function buildCookieOptions({ maxAgeMs } = {}) {
-  const isProd = env.nodeEnv === 'production';
+function isHttpsRequest(req) {
+  const forwardedProto = String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase();
+  return (
+    Boolean(req?.secure) ||
+    forwardedProto.split(',').some((part) => part.trim() === 'https') ||
+    env.nodeEnv === 'production' ||
+    process.env.VERCEL === '1'
+  );
+}
+
+function buildCookieOptions(req, { maxAgeMs } = {}) {
+  const useCrossSiteSecure = isHttpsRequest(req);
   const options = {
     httpOnly: true,
-    sameSite: isProd ? 'none' : 'lax',
-    secure: isProd,
+    sameSite: useCrossSiteSecure ? 'none' : 'lax',
+    secure: useCrossSiteSecure,
     path: '/',
   };
   if (typeof maxAgeMs === 'number') {
@@ -93,7 +103,7 @@ function buildCookieOptions({ maxAgeMs } = {}) {
   return options;
 }
 
-async function issueSessionTokens(res, user, { persistent = true } = {}) {
+async function issueSessionTokens(req, res, user, { persistent = true } = {}) {
   const accessToken = signAccessToken(user);
   const jti = crypto.randomBytes(16).toString('hex');
   const refreshToken = signRefreshToken(user, jti);
@@ -109,20 +119,20 @@ async function issueSessionTokens(res, user, { persistent = true } = {}) {
   res.cookie(
     ACCESS_COOKIE_NAME,
     accessToken,
-    buildCookieOptions({ maxAgeMs: FIFTEEN_MINUTES_MS })
+    buildCookieOptions(req, { maxAgeMs: FIFTEEN_MINUTES_MS })
   );
   res.cookie(
     REFRESH_COOKIE_NAME,
     refreshToken,
-    buildCookieOptions(persistent ? { maxAgeMs: SEVEN_DAYS_MS } : {})
+    buildCookieOptions(req, persistent ? { maxAgeMs: SEVEN_DAYS_MS } : {})
   );
 
   return { accessToken, refreshToken };
 }
 
-function clearAuthCookies(res) {
-  res.clearCookie(ACCESS_COOKIE_NAME, buildCookieOptions());
-  res.clearCookie(REFRESH_COOKIE_NAME, buildCookieOptions());
+function clearAuthCookies(req, res) {
+  res.clearCookie(ACCESS_COOKIE_NAME, buildCookieOptions(req));
+  res.clearCookie(REFRESH_COOKIE_NAME, buildCookieOptions(req));
 }
 
 /**
@@ -177,7 +187,7 @@ async function register(req, res, next) {
       acceptedGroup = accepted.group;
     }
 
-    const { accessToken } = await issueSessionTokens(res, created, { persistent: true });
+    const { accessToken } = await issueSessionTokens(req, res, created, { persistent: true });
 
     return res.status(201).json({
       token: accessToken,
@@ -217,7 +227,7 @@ async function login(req, res, next) {
       return next(new AppError('Incorrect password. Please try again.', 401));
     }
 
-    const { accessToken } = await issueSessionTokens(res, user, {
+    const { accessToken } = await issueSessionTokens(req, res, user, {
       persistent: Boolean(rememberMe),
     });
 
@@ -247,12 +257,12 @@ async function refresh(req, res, next) {
     try {
       decoded = jwt.verify(rawRefresh, getRefreshSecret());
     } catch {
-      clearAuthCookies(res);
+      clearAuthCookies(req, res);
       return next(new AppError('Session expired. Please sign in again.', 401));
     }
 
     if (decoded.type !== 'refresh') {
-      clearAuthCookies(res);
+      clearAuthCookies(req, res);
       return next(new AppError('Invalid refresh token', 401));
     }
 
@@ -267,17 +277,17 @@ async function refresh(req, res, next) {
     );
 
     if (!tokenRecord) {
-      clearAuthCookies(res);
+      clearAuthCookies(req, res);
       return next(new AppError('Refresh session is no longer valid. Please sign in again.', 401));
     }
 
     const user = await User.findById(decoded.sub);
     if (!user) {
-      clearAuthCookies(res);
+      clearAuthCookies(req, res);
       return next(new AppError('Authenticated user no longer exists', 401));
     }
 
-    const { accessToken } = await issueSessionTokens(res, user, {
+    const { accessToken } = await issueSessionTokens(req, res, user, {
       persistent: tokenRecord.persistent,
     });
 
@@ -306,7 +316,7 @@ async function logout(req, res, next) {
         { $set: { revoked: true } }
       );
     }
-    clearAuthCookies(res);
+    clearAuthCookies(req, res);
     res.json({ message: 'Signed out successfully' });
   } catch (err) {
     next(err);

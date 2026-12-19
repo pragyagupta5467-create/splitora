@@ -440,4 +440,50 @@ describe('Splitora Real-Data API Integration Tests', () => {
     assert.ok(actAll.body.activities.some((a) => a.type === 'group_created'));
     assert.ok(actAll.body.activities.some((a) => a.type === 'expense'));
   });
+
+  it('allows Vercel and local dev CORS origins with credentials, rejects untrusted origins, and sets SameSite=None over HTTPS proxy', async () => {
+    const vercelPreflight = await request(app)
+      .options('/auth/login')
+      .set('Origin', 'https://splitora-frontend.vercel.app')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'authorization,content-type');
+    assert.equal(vercelPreflight.status, 204);
+    assert.equal(
+      vercelPreflight.headers['access-control-allow-origin'],
+      'https://splitora-frontend.vercel.app'
+    );
+    assert.equal(vercelPreflight.headers['access-control-allow-credentials'], 'true');
+
+    const localPreflight = await request(app)
+      .options('/api/groups')
+      .set('Origin', 'http://localhost:5174')
+      .set('Access-Control-Request-Method', 'GET')
+      .set('Access-Control-Request-Headers', 'authorization');
+    assert.equal(localPreflight.status, 204);
+    assert.equal(localPreflight.headers['access-control-allow-origin'], 'http://localhost:5174');
+
+    const blockedCors = await request(app)
+      .options('/auth/login')
+      .set('Origin', 'https://untrusted-domain.example.com')
+      .set('Access-Control-Request-Method', 'POST');
+    assert.equal(blockedCors.status, 403);
+    assert.equal(blockedCors.headers['access-control-allow-origin'], undefined);
+
+    const httpsReg = await request(app)
+      .post('/api/auth/register')
+      .set('X-Forwarded-Proto', 'https')
+      .set('Origin', 'https://splitora-frontend.vercel.app')
+      .send({
+        name: 'Vercel User',
+        email: 'verceluser@example.com',
+        password: 'Password123',
+      });
+    assert.equal(httpsReg.status, 201);
+    assert.equal(
+      httpsReg.headers['access-control-allow-origin'],
+      'https://splitora-frontend.vercel.app'
+    );
+    const setCookies = httpsReg.headers['set-cookie'] || [];
+    assert.ok(setCookies.some((c) => c.includes('SameSite=None') && c.includes('Secure')));
+  });
 });
